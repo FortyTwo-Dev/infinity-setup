@@ -4,13 +4,13 @@ Local SonarQube instance for code quality analysis.
 
 ## Requirements
 
-- Docker and Docker Compose.
+- Podman and podman-compose.
 
 ## Usage
 
 ```bash
-cd docker/sonarqube
-docker compose up -d
+cd containers/sonarqube
+podman compose up -d
 ```
 
 First boot can take a few minutes (database init + Elasticsearch). Wait until
@@ -24,7 +24,7 @@ First boot can take a few minutes (database init + Elasticsearch). Wait until
 From the repository root (the SonarQube instance must be running):
 
 ```bash
-docker run --rm --network host \
+podman run --rm --network host \
   -v "$(pwd):/usr/src" \
   sonarsource/sonar-scanner-cli:latest \
   -Dsonar.host.url=http://localhost:9000 \
@@ -42,8 +42,8 @@ in `sonar-project.properties` at the repo root.
 ## Stop
 
 ```bash
-docker compose down            # stop, keep data volumes
-docker compose down -v         # stop and remove data volumes
+podman compose down           # stop, keep data volumes
+podman compose down -v        # stop and remove data volumes
 ```
 
 ## Notes
@@ -64,4 +64,4 @@ docker compose down -v         # stop and remove data volumes
   tags like `2026-lta-developer`.
 
 - Default database credentials are `sonar` / `sonar` (local only). Change them
-  in `docker-compose.yml` if needed.
+  in `compose.yml` if needed.

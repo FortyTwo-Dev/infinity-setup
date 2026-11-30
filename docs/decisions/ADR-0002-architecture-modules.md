@@ -1,7 +1,11 @@
 # ADR-0002 : Module architecture and script execution
 
-- **Status** : `accepted`
+- **Status** : `deprecated`
 - **Date** : 2026-09-23
+
+> Superseded by ADR-0004. The module architecture survives (one module behind a
+> common trait), but "approach A" — executing raw annotated scripts — was
+> dropped in favor of the template-driven translation described in ADR-0004.
 
 ## Validation
 

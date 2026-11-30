@@ -61,7 +61,7 @@ releases.
 
 ## Code quality (SonarQube)
 
-Before pushing, run the local SonarQube analysis (see `docker/sonarqube/README.md`)
+Before pushing, run the local SonarQube analysis (see `containers/sonarqube/README.md`)
 and check its findings. SonarQube is a helper, not an oracle: its reports are
 not always correct. Review each finding with judgment and fix what is genuinely
 relevant rather than blindly clearing every issue.

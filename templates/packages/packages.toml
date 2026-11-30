@@ -1,0 +1,41 @@
+name = "packages"
+order = ["update", "upgrade", "install", "remove", "autoremove"]
+
+[[distros]]
+id = "fedora"
+manager = "dnf"
+template = "dnf.sh"
+detect = ["fedora"]
+
+[[distros]]
+id = "debian"
+manager = "apt-get"
+template = "apt.sh"
+detect = ["debian"]
+
+[[distros]]
+id = "ubuntu"
+manager = "apt-get"
+template = "apt.sh"
+detect = ["ubuntu"]
+
+[[distros]]
+id = "arch"
+manager = "pacman"
+template = "pacman.sh"
+detect = ["arch"]
+
+[verbs.update]
+kind = "flag"
+
+[verbs.upgrade]
+kind = "flag"
+
+[verbs.install]
+kind = "list"
+
+[verbs.remove]
+kind = "list"
+
+[verbs.autoremove]
+kind = "flag"
