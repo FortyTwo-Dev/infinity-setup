@@ -20,6 +20,18 @@ dest = "{variable.tmp_dir}/rustup.sh"
 # source = "{download.rustup.dest}"
 # dest = "{variable.tmp_dir}/rustup"
 
+# Files and directories to manage. `op` is `copy` (default), `move`,
+# `symlink` (source = target, dest = link name) or `mkdir` (no `source`).
+# `mode` (chmod) and `owner` (chown, run with sudo) are optional post-steps.
+[[file]]
+op = "mkdir"
+dest = "{variable.apps_dir}"
+
+[[file]]
+source = "{download.rustup.dest}"
+dest = "{variable.apps_dir}/rustup.sh"
+mode = "755"
+
 [packages]
 # Refresh the package index / check for updates.
 update = true

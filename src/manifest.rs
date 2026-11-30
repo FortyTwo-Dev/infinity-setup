@@ -36,6 +36,40 @@ pub struct ExtractEntry {
     pub format: Option<String>,
 }
 
+/// One `[[file]]` entry. `source` and `dest` are stored with all `{...}`
+/// references resolved at parse time. `mkdir` entries have no `source`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    pub source: Option<String>,
+    pub dest: String,
+    pub op: FileOp,
+    pub mode: Option<String>,
+    pub owner: Option<String>,
+}
+
+/// Filesystem operation of a `[[file]]` entry, mapped to a contract verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileOp {
+    #[default]
+    Copy,
+    Move,
+    Symlink,
+    Mkdir,
+}
+
+impl FileOp {
+    /// The contract verb name used for this operation.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            FileOp::Copy => "copy",
+            FileOp::Move => "move",
+            FileOp::Symlink => "symlink",
+            FileOp::Mkdir => "mkdir",
+        }
+    }
+}
+
 /// Archive format detected for an extract entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
@@ -96,6 +130,8 @@ pub struct Manifest {
     pub downloads: Vec<DownloadEntry>,
     /// Extract entries from `[[extract]]` tables.
     pub extracts: Vec<ExtractEntry>,
+    /// File entries from `[[file]]` tables.
+    pub files: Vec<FileEntry>,
     /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
     /// or `download[0].dest` pointing at the resolved `dest` of a download.
     pub refs: BTreeMap<String, String>,
@@ -111,6 +147,8 @@ struct RawManifest {
     download: Vec<RawDownload>,
     #[serde(default)]
     extract: Vec<RawExtract>,
+    #[serde(default)]
+    file: Vec<RawFile>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +164,16 @@ struct RawExtract {
     source: String,
     dest: String,
     format: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawFile {
+    source: Option<String>,
+    dest: String,
+    #[serde(default)]
+    op: FileOp,
+    mode: Option<String>,
+    owner: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -177,6 +225,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         variables: raw.variable.clone(),
         downloads: Vec::new(),
         extracts: Vec::new(),
+        files: Vec::new(),
         refs: BTreeMap::new(),
     };
 
@@ -213,14 +262,48 @@ pub fn parse(content: &str) -> Result<Manifest> {
         });
     }
 
+    // File entries resolve last: they may reference download dests as well.
+    let mut files = Vec::new();
+    for f in &raw.file {
+        let source = f.source.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        let dest = stencil.resolve(&f.dest)?;
+        validate_file_entry(&f.op, source.as_deref(), &dest)?;
+        let mode = f.mode.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        let owner = f.owner.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        files.push(FileEntry {
+            source,
+            dest,
+            op: f.op,
+            mode,
+            owner,
+        });
+    }
+
     Ok(Manifest {
         packages: base,
         per_distro,
         variables: raw.variable,
         downloads,
         extracts,
+        files,
         refs,
     })
+}
+
+/// A `mkdir` entry takes no `source`; every other op requires one.
+fn validate_file_entry(op: &FileOp, source: Option<&str>, dest: &str) -> Result<()> {
+    match op {
+        FileOp::Mkdir if source.is_some() => {
+            bail!("mkdir entry for `{dest}` must not have a `source`")
+        }
+        FileOp::Copy | FileOp::Move | FileOp::Symlink if source.is_none() => {
+            bail!(
+                "file entry for `{dest}` with op `{}` requires a `source`",
+                op.verb()
+            )
+        }
+        _ => Ok(()),
+    }
 }
 
 pub fn load(path: &Path) -> Result<Manifest> {
@@ -301,6 +384,39 @@ impl Manifest {
                 .push(item);
         }
         Ok(groups)
+    }
+
+    /// Build the file items grouped by contract verb: one group per op
+    /// (`mkdir`, `copy`, `move`, `symlink`), plus `mode` and `owner` groups
+    /// for entries carrying those fields. A `copy` entry with a `mode`
+    /// therefore yields two steps (copy, then chmod).
+    pub fn file_items(&self) -> BTreeMap<String, Vec<BTreeMap<String, String>>> {
+        let mut groups: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
+        for f in &self.files {
+            let mut item = BTreeMap::new();
+            if let Some(source) = &f.source {
+                item.insert("source".to_string(), source.clone());
+            }
+            item.insert("dest".to_string(), f.dest.clone());
+            groups
+                .entry(f.op.verb().to_string())
+                .or_default()
+                .push(item);
+
+            if let Some(mode) = &f.mode {
+                let mut item = BTreeMap::new();
+                item.insert("dest".to_string(), f.dest.clone());
+                item.insert("mode".to_string(), mode.clone());
+                groups.entry("mode".to_string()).or_default().push(item);
+            }
+            if let Some(owner) = &f.owner {
+                let mut item = BTreeMap::new();
+                item.insert("dest".to_string(), f.dest.clone());
+                item.insert("owner".to_string(), owner.clone());
+                groups.entry("owner".to_string()).or_default().push(item);
+            }
+        }
+        groups
     }
 }
 
@@ -621,5 +737,169 @@ dest = "/tmp/b"
             format: Some("zip".to_string()),
         };
         assert_eq!(e.detect_format().unwrap(), ArchiveFormat::Zip);
+    }
+
+    #[test]
+    fn parses_file_entry_with_default_op_copy() {
+        let content = r#"
+[[file]]
+source = "/tmp/a"
+dest = "/tmp/b"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.files.len(), 1);
+        assert_eq!(manifest.files[0].op, FileOp::Copy);
+        assert_eq!(manifest.files[0].source.as_deref(), Some("/tmp/a"));
+        assert_eq!(manifest.files[0].dest, "/tmp/b");
+        assert_eq!(manifest.files[0].mode, None);
+        assert_eq!(manifest.files[0].owner, None);
+    }
+
+    #[test]
+    fn parses_file_entry_with_op_mode_owner() {
+        let content = r#"
+[[file]]
+op = "symlink"
+source = "/a"
+dest = "/b"
+mode = "644"
+owner = "root:root"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.files[0].op, FileOp::Symlink);
+        assert_eq!(manifest.files[0].mode.as_deref(), Some("644"));
+        assert_eq!(manifest.files[0].owner.as_deref(), Some("root:root"));
+    }
+
+    #[test]
+    fn file_op_invalid_value_errors() {
+        let content = r#"
+[[file]]
+op = "delete"
+source = "/a"
+dest = "/b"
+"#;
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn file_mkdir_without_source_is_valid() {
+        let content = r#"
+[[file]]
+op = "mkdir"
+dest = "/tmp/newdir"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.files[0].op, FileOp::Mkdir);
+        assert_eq!(manifest.files[0].source, None);
+    }
+
+    #[test]
+    fn file_mkdir_with_source_errors() {
+        let content = r#"
+[[file]]
+op = "mkdir"
+source = "/a"
+dest = "/tmp/newdir"
+"#;
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn file_copy_without_source_errors() {
+        let content = r#"
+[[file]]
+dest = "/tmp/b"
+"#;
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn file_move_and_symlink_require_source() {
+        for op in ["move", "symlink"] {
+            let content = format!("[[file]]\nop = \"{op}\"\ndest = \"/tmp/b\"\n");
+            assert!(parse(&content).is_err(), "op {op} without source must fail");
+        }
+    }
+
+    #[test]
+    fn file_fields_resolve_references_at_parse() {
+        let content = r#"
+[variable]
+tmp = "/tmp/dl"
+user = "bob"
+
+[[download]]
+name = "app"
+url = "https://x/app.bin"
+dest = "{variable.tmp}/app.bin"
+
+[[file]]
+source = "{download.app.dest}"
+dest = "{variable.tmp}/app-copy.bin"
+owner = "{variable.user}"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.files[0].source.as_deref(), Some("/tmp/dl/app.bin"));
+        assert_eq!(manifest.files[0].dest, "/tmp/dl/app-copy.bin");
+        assert_eq!(manifest.files[0].owner.as_deref(), Some("bob"));
+    }
+
+    #[test]
+    fn file_items_grouped_by_op_verb() {
+        let content = r#"
+[[file]]
+op = "mkdir"
+dest = "/tmp/dir"
+
+[[file]]
+source = "/tmp/a"
+dest = "/tmp/b"
+
+[[file]]
+op = "move"
+source = "/tmp/c"
+dest = "/tmp/d"
+
+[[file]]
+op = "symlink"
+source = "/tmp/b"
+dest = "/tmp/link"
+"#;
+        let manifest = parse(content).unwrap();
+        let groups = manifest.file_items();
+        assert_eq!(groups["mkdir"].len(), 1);
+        assert_eq!(groups["copy"].len(), 1);
+        assert_eq!(groups["move"].len(), 1);
+        assert_eq!(groups["symlink"].len(), 1);
+        assert_eq!(groups["mkdir"][0]["dest"], "/tmp/dir");
+        assert!(!groups["mkdir"][0].contains_key("source"));
+        assert_eq!(groups["copy"][0]["source"], "/tmp/a");
+        assert_eq!(groups["symlink"][0]["dest"], "/tmp/link");
+    }
+
+    #[test]
+    fn file_items_copy_with_mode_yields_two_groups() {
+        let content = r#"
+[[file]]
+source = "/tmp/a"
+dest = "/tmp/b"
+mode = "755"
+owner = "root"
+"#;
+        let manifest = parse(content).unwrap();
+        let groups = manifest.file_items();
+        assert_eq!(groups["copy"].len(), 1);
+        assert_eq!(groups["mode"].len(), 1);
+        assert_eq!(groups["mode"][0]["dest"], "/tmp/b");
+        assert_eq!(groups["mode"][0]["mode"], "755");
+        assert_eq!(groups["owner"].len(), 1);
+        assert_eq!(groups["owner"][0]["owner"], "root");
+    }
+
+    #[test]
+    fn file_items_empty_when_no_file_entries() {
+        let manifest = parse("").unwrap();
+        assert!(manifest.file_items().is_empty());
     }
 }
