@@ -1,0 +1,27 @@
+# Example Infinity Setup manifest (.isetup)
+# Declares machine configuration; modules translate it per distribution.
+
+[packages]
+# Refresh the package index / check for updates.
+update = true
+# Upgrade all installed packages.
+upgrade = false
+# Packages to install on every supported distribution.
+install = ["git", "curl", "htop"]
+# Packages to remove.
+remove = []
+# Clean up orphaned dependencies.
+autoremove = false
+
+# Per-distribution overrides merge over the base [packages] table.
+[packages.distro.fedora]
+install = ["git", "curl", "htop", "dnf-plugins-core"]
+
+[packages.distro.debian]
+install = ["git", "curl", "htop", "build-essential"]
+
+[packages.distro.ubuntu]
+install = ["git", "curl", "htop", "build-essential"]
+
+[packages.distro.arch]
+install = ["git", "curl", "htop", "base-devel"]
