@@ -1,7 +1,11 @@
 # ADR-0001 : Annotation format for bash scripts
 
-- **Status** : `accepted`
+- **Status** : `deprecated`
 - **Date** : 2026-09-23
+
+> Superseded by ADR-0004. The `# @key: value` format survives, but only to
+> declare verbs inside the package-manager templates (`templates/packages/*.sh`);
+> the standalone annotated scripts (`scripts/`) described below were removed.
 
 ## Validation
 
