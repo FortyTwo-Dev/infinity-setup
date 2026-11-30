@@ -1,6 +1,9 @@
 # Rust build output
 /target
 
+# Local VM disks and images (see scripts/vm-test.sh)
+/vms/
+
 # IDE / editor
 /.idea/
 *.iml
