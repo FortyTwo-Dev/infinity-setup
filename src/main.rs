@@ -1,84 +1,119 @@
-mod annotation;
-mod catalog;
+mod directive;
+mod distro;
+mod manifest;
 mod modules;
+mod plan;
+mod runner;
+mod template;
 
 use std::env;
 use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use catalog::discover;
-use modules::Module;
-use modules::packages::PackagesModule;
+use modules::registry;
+use runner::apply;
+use template::TemplateSet;
 
-const SCRIPTS_DIR: &str = "scripts";
+const TEMPLATES_DIR: &str = "templates/packages";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
 
     match args.get(1).map(String::as_str) {
-        Some("list") => list(),
-        Some("run") => match args.get(2) {
-            Some(script) => run(script),
-            None => {
-                bail!("usage: infinity-setup run <script>");
-            }
-        },
+        Some("detect") => detect(),
+        Some("plan") | Some("apply") => {
+            let (path, distro) = parse_target_args(&args[2..])?;
+            target(&args[1], &path, distro.as_deref())
+        }
         Some("help") | None => {
-            println!("usage: infinity-setup <list | run <script>>");
+            print_help();
             Ok(())
         }
-        Some(other) => {
-            bail!("unknown command: {other}");
-        }
+        Some(other) => bail!("unknown command: {other}"),
     }
 }
 
-fn list() -> Result<()> {
-    let entries = discover(Path::new(SCRIPTS_DIR))?;
+/// Parse the trailing arguments of `plan`/`apply`: a manifest path plus an
+/// optional `--distro <id>` override.
+fn parse_target_args(rest: &[String]) -> Result<(String, Option<String>)> {
+    let mut path = None;
+    let mut distro = None;
 
-    if entries.is_empty() {
-        println!("no scripts found in {SCRIPTS_DIR}/");
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--distro" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--distro requires a value"))?;
+                distro = Some(value.clone());
+            }
+            other => path = Some(other.to_string()),
+        }
+    }
+
+    let path = path.ok_or_else(|| anyhow::anyhow!("missing <manifest.isetup> argument"))?;
+    Ok((path, distro))
+}
+
+fn print_help() {
+    println!(
+        "\
+usage: infinity-setup <command>
+
+commands:
+  detect                      print the detected distribution
+  plan <manifest.isetup>      print the commands a manifest would run
+  apply <manifest.isetup>     run the commands from a manifest
+
+options:
+  --distro <id>               override the detected distro (plan/apply only)"
+    );
+}
+
+/// Resolve the current distribution id using the module contract.
+fn current_distro() -> Result<String> {
+    let set = TemplateSet::load(Path::new(TEMPLATES_DIR))?;
+    let candidates = distro::detect_candidates();
+    set.detect(&candidates)
+        .map(|d| d.id.clone())
+        .ok_or_else(|| anyhow::anyhow!("could not detect distribution; pass --distro <id>"))
+}
+
+fn detect() -> Result<()> {
+    let set = TemplateSet::load(Path::new(TEMPLATES_DIR))?;
+    let candidates = distro::detect_candidates();
+
+    match set.detect(&candidates) {
+        Some(distro) => {
+            println!("{} (package manager: {})", distro.id, distro.manager);
+            Ok(())
+        }
+        None => bail!("could not detect distribution"),
+    }
+}
+
+fn target(command: &str, path: &str, distro: Option<&str>) -> Result<()> {
+    let manifest = manifest::load(Path::new(path))?;
+    let distro_id = match distro {
+        Some(id) => id.to_string(),
+        None => current_distro()?,
+    };
+
+    let module = registry::module_for("packages")?;
+    let plan = module.plan(&distro_id, &manifest)?;
+
+    if plan.is_empty() {
+        println!("nothing to do for {distro_id}");
         return Ok(());
     }
 
-    for entry in entries {
-        let description = entry
-            .annotation
-            .description
-            .as_deref()
-            .unwrap_or("<no description>");
-        let distro = entry.annotation.distro.as_deref().unwrap_or("<any>");
-        println!("{:<24} {:<12} {}", entry.name, distro, description);
+    if command == "plan" {
+        println!("plan for {distro_id}:");
+        print!("{plan}");
+        Ok(())
+    } else {
+        apply(&plan)
     }
-
-    Ok(())
-}
-
-fn run(script_name: &str) -> Result<()> {
-    let entries = discover(Path::new(SCRIPTS_DIR))?;
-
-    let script = entries
-        .iter()
-        .find(|e| e.name == script_name)
-        .ok_or_else(|| anyhow::anyhow!("script not found: {script_name}"))?;
-
-    let module_name = script.annotation.module.as_deref().unwrap_or("");
-
-    let module = match module_name {
-        "packages" => Box::new(PackagesModule) as Box<dyn Module>,
-        other => bail!("unknown module: {other}"),
-    };
-
-    if let Some(distro) = &script.annotation.distro
-        && !module.supports(distro)
-    {
-        bail!(
-            "module '{}' does not support distro '{}'",
-            module.name(),
-            distro
-        );
-    }
-
-    module.run(script)
 }
