@@ -109,7 +109,7 @@ vm_up() {
         > "$distro-qemu.log" 2>&1 & echo $! > "$distro.pid" )
   fi
   wait_ssh
-  [ -x "$ROOT/target/release/infinity-setup" ] || (cd "$ROOT" && cargo build --release -q)
+  ( cd "$ROOT" && cargo build --release -q )
   echo "copying payload (binary, templates, example.isetup) ..."
   scp_vm "$ROOT/target/release/infinity-setup" "$ROOT/example.isetup" "$USER_NAME@localhost:~/"
   scp_vm -r "$ROOT/templates" "$USER_NAME@localhost:~/"
@@ -128,7 +128,7 @@ vm_test() {
 # host, is copied to the VM, and executed there with bash.
 vm_e2e() {
   config
-  local script="${3:-}"
+  local script="${1:-}"
   if [ -z "$script" ]; then
     echo "usage: $0 e2e <distro> <tests/vm/script.sh>" >&2
     exit 2
@@ -160,7 +160,7 @@ vm_status() {
 case "$cmd" in
   up)     vm_up ;;
   test)   vm_test ;;
-  e2e)   vm_e2e ;;
+  e2e)   shift 2; vm_e2e "$@" ;;
   down)   vm_down ;;
   status) vm_status ;;
   ssh)    config; shift 2; if [ $# -gt 0 ]; then ssh_vm "$@"; else ssh_vm; fi ;;
