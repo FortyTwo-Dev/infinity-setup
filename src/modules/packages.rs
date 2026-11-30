@@ -55,6 +55,7 @@ mod tests {
             variables: Default::default(),
             downloads: Vec::new(),
             extracts: Vec::new(),
+            files: Vec::new(),
             refs: Default::default(),
         }
     }
@@ -91,6 +92,7 @@ mod tests {
             variables: Default::default(),
             downloads: Vec::new(),
             extracts: Vec::new(),
+            files: Vec::new(),
             refs: Default::default(),
         };
         let plan = module.plan("arch", &manifest).unwrap();

@@ -1,0 +1,240 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Result, anyhow};
+
+use crate::manifest::Manifest;
+use crate::plan::Plan;
+use crate::template::{TemplateSet, VerbValue};
+
+use super::Module;
+
+const TEMPLATES_DIR: &str = "templates/file";
+
+pub struct FileModule;
+
+impl FileModule {
+    fn templates(&self) -> Result<TemplateSet> {
+        TemplateSet::load(Path::new(TEMPLATES_DIR))
+    }
+}
+
+impl Module for FileModule {
+    fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
+        let templates = self.templates()?;
+        let distro = templates
+            .distro(distro_id)
+            .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
+
+        let groups = manifest.file_items();
+        if groups.values().all(Vec::is_empty) {
+            return Ok(Plan::default());
+        }
+
+        let mut values: BTreeMap<String, VerbValue> = BTreeMap::new();
+        for (verb, items) in groups {
+            if !items.is_empty() {
+                values.insert(verb, VerbValue::Items(items));
+            }
+        }
+
+        let steps = templates.steps_for(distro, &values);
+        Ok(Plan { steps })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{FileEntry, FileOp};
+
+    fn manifest_with(files: Vec<FileEntry>) -> Manifest {
+        Manifest {
+            files,
+            ..Default::default()
+        }
+    }
+
+    fn entry(
+        op: FileOp,
+        source: Option<&str>,
+        dest: &str,
+        mode: Option<&str>,
+        owner: Option<&str>,
+    ) -> FileEntry {
+        FileEntry {
+            source: source.map(str::to_string),
+            dest: dest.to_string(),
+            op,
+            mode: mode.map(str::to_string),
+            owner: owner.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn empty_manifest_yields_empty_plan() {
+        let module = FileModule;
+        let plan = module.plan("fedora", &manifest_with(vec![])).unwrap();
+        assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn copy_entry_copies_recursively() {
+        let module = FileModule;
+        let manifest = manifest_with(vec![entry(
+            FileOp::Copy,
+            Some("/tmp/a"),
+            "/tmp/b",
+            None,
+            None,
+        )]);
+        let plan = module.plan("fedora", &manifest).unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].argv, vec!["cp", "-r", "/tmp/a", "/tmp/b"]);
+        assert!(!plan.steps[0].sudo);
+    }
+
+    #[test]
+    fn move_entry_moves() {
+        let module = FileModule;
+        let manifest = manifest_with(vec![entry(
+            FileOp::Move,
+            Some("/tmp/a"),
+            "/tmp/b",
+            None,
+            None,
+        )]);
+        let plan = module.plan("debian", &manifest).unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].argv, vec!["mv", "/tmp/a", "/tmp/b"]);
+    }
+
+    #[test]
+    fn symlink_entry_links_source_to_dest() {
+        let module = FileModule;
+        let manifest = manifest_with(vec![entry(
+            FileOp::Symlink,
+            Some("/tmp/target"),
+            "/tmp/link",
+            None,
+            None,
+        )]);
+        let plan = module.plan("arch", &manifest).unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            plan.steps[0].argv,
+            vec!["ln", "-sfn", "/tmp/target", "/tmp/link"]
+        );
+    }
+
+    #[test]
+    fn mkdir_entry_has_no_source() {
+        let module = FileModule;
+        let manifest = manifest_with(vec![entry(FileOp::Mkdir, None, "/tmp/newdir", None, None)]);
+        let plan = module.plan("ubuntu", &manifest).unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].argv, vec!["mkdir", "-p", "/tmp/newdir"]);
+    }
+
+    #[test]
+    fn copy_with_mode_yields_copy_then_chmod() {
+        let module = FileModule;
+        let manifest = manifest_with(vec![entry(
+            FileOp::Copy,
+            Some("/tmp/a"),
+            "/tmp/b",
+            Some("755"),
+            None,
+        )]);
+        let plan = module.plan("fedora", &manifest).unwrap();
+
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.steps[0].argv, vec!["cp", "-r", "/tmp/a", "/tmp/b"]);
+        assert_eq!(plan.steps[1].argv, vec!["chmod", "755", "/tmp/b"]);
+    }
+
+    #[test]
+    fn owner_step_runs_under_sudo() {
+        let module = FileModule;
+        let manifest = manifest_with(vec![entry(
+            FileOp::Copy,
+            Some("/tmp/a"),
+            "/tmp/b",
+            None,
+            Some("root:root"),
+        )]);
+        let plan = module.plan("fedora", &manifest).unwrap();
+
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.steps[1].argv, vec!["chown", "root:root", "/tmp/b"]);
+        assert!(plan.steps[1].sudo);
+    }
+
+    #[test]
+    fn steps_follow_contract_order_not_manifest_order() {
+        let module = FileModule;
+        // copy listed before mkdir in the manifest; the contract runs
+        // mkdir first, and mode/owner last.
+        let manifest = manifest_with(vec![
+            entry(
+                FileOp::Copy,
+                Some("/tmp/a"),
+                "/tmp/b",
+                Some("644"),
+                Some("root"),
+            ),
+            entry(FileOp::Mkdir, None, "/tmp/dir", None, None),
+        ]);
+        let plan = module.plan("fedora", &manifest).unwrap();
+
+        assert_eq!(plan.steps.len(), 4);
+        assert_eq!(plan.steps[0].argv, vec!["mkdir", "-p", "/tmp/dir"]);
+        assert_eq!(plan.steps[1].argv, vec!["cp", "-r", "/tmp/a", "/tmp/b"]);
+        assert_eq!(plan.steps[2].argv, vec!["chmod", "644", "/tmp/b"]);
+        assert_eq!(plan.steps[3].argv, vec!["chown", "root", "/tmp/b"]);
+    }
+
+    #[test]
+    fn refs_resolved_at_parse_flow_into_steps() {
+        let module = FileModule;
+        let manifest = crate::manifest::parse(
+            r#"
+[variable]
+tmp = "/tmp/dl"
+
+[[download]]
+name = "app"
+url = "https://x/app.bin"
+dest = "{variable.tmp}/app.bin"
+
+[[file]]
+source = "{download.app.dest}"
+dest = "{variable.tmp}/app-copy.bin"
+mode = "755"
+"#,
+        )
+        .unwrap();
+        let plan = module.plan("fedora", &manifest).unwrap();
+
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(
+            plan.steps[0].argv,
+            vec!["cp", "-r", "/tmp/dl/app.bin", "/tmp/dl/app-copy.bin"]
+        );
+        assert_eq!(
+            plan.steps[1].argv,
+            vec!["chmod", "755", "/tmp/dl/app-copy.bin"]
+        );
+    }
+
+    #[test]
+    fn unsupported_distro_errors() {
+        let module = FileModule;
+        let manifest = manifest_with(vec![entry(FileOp::Copy, Some("/a"), "/b", None, None)]);
+        assert!(module.plan("opensuse", &manifest).is_err());
+    }
+}

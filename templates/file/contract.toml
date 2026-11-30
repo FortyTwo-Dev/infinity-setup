@@ -1,0 +1,44 @@
+name = "file"
+order = ["mkdir", "copy", "move", "symlink", "mode", "owner"]
+
+[[distros]]
+id = "fedora"
+manager = "fs"
+template = "fs.sh"
+detect = ["fedora"]
+
+[[distros]]
+id = "debian"
+manager = "fs"
+template = "fs.sh"
+detect = ["debian"]
+
+[[distros]]
+id = "ubuntu"
+manager = "fs"
+template = "fs.sh"
+detect = ["ubuntu"]
+
+[[distros]]
+id = "arch"
+manager = "fs"
+template = "fs.sh"
+detect = ["arch"]
+
+[verbs.mkdir]
+kind = "list"
+
+[verbs.copy]
+kind = "list"
+
+[verbs.move]
+kind = "list"
+
+[verbs.symlink]
+kind = "list"
+
+[verbs.mode]
+kind = "list"
+
+[verbs.owner]
+kind = "list"
