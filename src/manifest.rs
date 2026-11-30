@@ -15,6 +15,16 @@ pub struct PackagesSpec {
     pub autoremove: bool,
 }
 
+/// One `[[download]]` entry. Fields are stored with `{variable.*}` references
+/// already resolved at parse time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadEntry {
+    pub name: Option<String>,
+    pub url: String,
+    pub dest: String,
+    pub sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Manifest {
     pub packages: PackagesSpec,
@@ -23,6 +33,11 @@ pub struct Manifest {
     /// User-defined variables from the `[variable]` table, referenced as
     /// `{variable.<key>}` in string fields of other sections.
     pub variables: BTreeMap<String, String>,
+    /// Download entries from `[[download]]` tables.
+    pub downloads: Vec<DownloadEntry>,
+    /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
+    /// or `download[0].dest` pointing at the resolved `dest` of a download.
+    pub refs: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -31,6 +46,16 @@ struct RawManifest {
     packages: RawPackages,
     #[serde(default)]
     variable: BTreeMap<String, String>,
+    #[serde(default)]
+    download: Vec<RawDownload>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawDownload {
+    name: Option<String>,
+    url: String,
+    dest: String,
+    sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -66,17 +91,47 @@ pub fn parse(content: &str) -> Result<Manifest> {
 
     let base = raw.packages.overlay(&PackagesSpec::default());
 
-    let per_distro = raw
+    let per_distro: BTreeMap<String, PackagesSpec> = raw
         .packages
         .distro
         .iter()
         .map(|(id, raw_spec)| (id.clone(), raw_spec.overlay(&base)))
         .collect();
 
+    // Resolve {variable.*} in download fields and build the cross-reference
+    // table ({download.<name>.dest}, {download[<i>].dest}) in one pass.
+    let stencil = Manifest {
+        packages: base.clone(),
+        per_distro: per_distro.clone(),
+        variables: raw.variable.clone(),
+        downloads: Vec::new(),
+        refs: BTreeMap::new(),
+    };
+
+    let mut downloads = Vec::new();
+    let mut refs = BTreeMap::new();
+    for (i, d) in raw.download.iter().enumerate() {
+        let url = stencil.resolve(&d.url)?;
+        let dest = stencil.resolve(&d.dest)?;
+        let sha256 = d.sha256.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        refs.insert(format!("download[{i}].dest"), dest.clone());
+        if let Some(name) = &d.name {
+            refs.insert(format!("download.{name}.dest"), dest.clone());
+        }
+        downloads.push(DownloadEntry {
+            name: d.name.clone(),
+            url,
+            dest,
+            sha256,
+        });
+    }
+
     Ok(Manifest {
         packages: base,
         per_distro,
         variables: raw.variable,
+        downloads,
+        refs,
     })
 }
 
@@ -97,33 +152,50 @@ impl Manifest {
             .unwrap_or_else(|| self.packages.clone())
     }
 
-    /// Substitute `{variable.<key>}` references in `text` using the
-    /// manifest's `[variable]` table. Returns an error for an unknown key
-    /// or an unclosed `{`.
-    // Used by the download/extract modules (next branches); only tests call
-    // it for now.
-    #[allow(dead_code)]
+    /// Substitute `{...}` references in `text`. `{variable.<key>}` resolves
+    /// against the `[variable]` table; any other expression (e.g.
+    /// `{download.<name>.dest}`) resolves against the pre-computed `refs`
+    /// table. Returns an error for an unknown reference or an unclosed `{`.
     pub fn resolve(&self, text: &str) -> Result<String> {
         let mut output = String::new();
         let mut rest = text;
         while let Some(start) = rest.find('{') {
             output.push_str(&rest[..start]);
             let Some(close) = rest[start..].find('}') else {
-                bail!("unclosed `{{` in variable reference in: {text}");
+                bail!("unclosed `{{` in reference in: {text}");
             };
             let expr = &rest[start + 1..start + close];
-            let key = expr
-                .strip_prefix("variable.")
-                .ok_or_else(|| anyhow!("unknown variable reference: {{{expr}}}"))?;
-            let value = self
-                .variables
-                .get(key)
-                .ok_or_else(|| anyhow!("unknown variable: {key}"))?;
+            let value = if let Some(key) = expr.strip_prefix("variable.") {
+                self.variables
+                    .get(key)
+                    .ok_or_else(|| anyhow!("unknown variable: {key}"))?
+            } else {
+                self.refs
+                    .get(expr)
+                    .ok_or_else(|| anyhow!("unknown reference: {{{expr}}}"))?
+            };
             output.push_str(value);
             rest = &rest[start + close + 1..];
         }
         output.push_str(rest);
         Ok(output)
+    }
+
+    /// Build the items for the download module: one map of placeholder fields
+    /// per `[[download]]` entry, with references already resolved at parse time.
+    pub fn download_items(&self) -> Vec<BTreeMap<String, String>> {
+        self.downloads
+            .iter()
+            .map(|d| {
+                let mut item = BTreeMap::new();
+                item.insert("url".to_string(), d.url.clone());
+                item.insert("dest".to_string(), d.dest.clone());
+                if let Some(sha) = &d.sha256 {
+                    item.insert("sha256".to_string(), sha.clone());
+                }
+                item
+            })
+            .collect()
     }
 }
 
@@ -280,5 +352,91 @@ tmp = "/tmp/dl"
     fn resolve_errors_on_unclosed_brace() {
         let manifest = parse("[variable]\na = \"/a\"").unwrap();
         assert!(manifest.resolve("{variable.a").is_err());
+    }
+
+    #[test]
+    fn parses_download_entries() {
+        let content = r#"
+[[download]]
+name = "rustup"
+url = "https://sh.rustup.rs"
+dest = "/tmp/rustup.sh"
+sha256 = "abc123"
+
+[[download]]
+url = "https://example.com/f.tar.gz"
+dest = "/tmp/f.tar.gz"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.downloads.len(), 2);
+        assert_eq!(manifest.downloads[0].name.as_deref(), Some("rustup"));
+        assert_eq!(manifest.downloads[0].sha256.as_deref(), Some("abc123"));
+        assert_eq!(manifest.downloads[1].sha256, None);
+    }
+
+    #[test]
+    fn download_refs_resolve_by_name_and_index() {
+        let content = r#"
+[variable]
+tmp = "/tmp/dl"
+
+[[download]]
+name = "rustup"
+url = "https://sh.rustup.rs"
+dest = "{variable.tmp}/rustup.sh"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.downloads[0].dest, "/tmp/dl/rustup.sh");
+        assert_eq!(
+            manifest.resolve("{download.rustup.dest}").unwrap(),
+            "/tmp/dl/rustup.sh"
+        );
+        assert_eq!(
+            manifest.resolve("{download[0].dest}").unwrap(),
+            "/tmp/dl/rustup.sh"
+        );
+    }
+
+    #[test]
+    fn download_items_carry_resolved_fields() {
+        let content = r#"
+[variable]
+tmp = "/tmp"
+
+[[download]]
+name = "a"
+url = "https://x"
+dest = "{variable.tmp}/a.sh"
+sha256 = "deadbeef"
+"#;
+        let manifest = parse(content).unwrap();
+        let items = manifest.download_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["url"], "https://x");
+        assert_eq!(items[0]["dest"], "/tmp/a.sh");
+        assert_eq!(items[0]["sha256"], "deadbeef");
+    }
+
+    #[test]
+    fn resolve_errors_on_unknown_download_ref() {
+        let manifest = parse("").unwrap();
+        assert!(manifest.resolve("{download.nope.dest}").is_err());
+    }
+
+    #[test]
+    fn download_with_variable_in_url_resolves() {
+        let content = r#"
+[variable]
+base = "https://cdn.example.com"
+
+[[download]]
+url = "{variable.base}/app.tar.gz"
+dest = "/tmp/app.tar.gz"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(
+            manifest.downloads[0].url,
+            "https://cdn.example.com/app.tar.gz"
+        );
     }
 }

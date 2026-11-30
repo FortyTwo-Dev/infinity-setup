@@ -21,7 +21,7 @@ install = ["git", "curl", "htop", "base-devel"]
 ```
 
 The commands themselves live outside the code, in `templates/`: a
-`packages.toml` contract declares the supported distributions and verbs, while
+`contract.toml` declares the supported distributions and verbs, while
 per-package-manager templates (`dnf.sh`, `apt.sh`, `pacman.sh`) carry the
 concrete commands.
 

@@ -12,6 +12,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use modules::registry;
+use plan::Plan;
 use runner::apply;
 use template::TemplateSet;
 
@@ -101,8 +102,12 @@ fn target(command: &str, path: &str, distro: Option<&str>) -> Result<()> {
         None => current_distro()?,
     };
 
-    let module = registry::module_for("packages")?;
-    let plan = module.plan(&distro_id, &manifest)?;
+    let mut steps = Vec::new();
+    for module in registry::all_modules() {
+        let plan = module.plan(&distro_id, &manifest)?;
+        steps.extend(plan.steps);
+    }
+    let plan = Plan { steps };
 
     if plan.is_empty() {
         println!("nothing to do for {distro_id}");

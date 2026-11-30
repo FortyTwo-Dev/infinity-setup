@@ -53,6 +53,8 @@ mod tests {
             packages: spec,
             per_distro: Default::default(),
             variables: Default::default(),
+            downloads: Vec::new(),
+            refs: Default::default(),
         }
     }
 
@@ -86,6 +88,8 @@ mod tests {
             },
             per_distro: Default::default(),
             variables: Default::default(),
+            downloads: Vec::new(),
+            refs: Default::default(),
         };
         let plan = module.plan("arch", &manifest).unwrap();
         assert!(plan.is_empty());
