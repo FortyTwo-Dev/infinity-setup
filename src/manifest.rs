@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
 use crate::template::VerbValue;
@@ -20,12 +20,17 @@ pub struct Manifest {
     pub packages: PackagesSpec,
     /// Per-distribution overrides, keyed by distro id (e.g. "arch").
     pub per_distro: BTreeMap<String, PackagesSpec>,
+    /// User-defined variables from the `[variable]` table, referenced as
+    /// `{variable.<key>}` in string fields of other sections.
+    pub variables: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct RawManifest {
     #[serde(default)]
     packages: RawPackages,
+    #[serde(default)]
+    variable: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -71,6 +76,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
     Ok(Manifest {
         packages: base,
         per_distro,
+        variables: raw.variable,
     })
 }
 
@@ -89,6 +95,35 @@ impl Manifest {
             .get(distro_id)
             .cloned()
             .unwrap_or_else(|| self.packages.clone())
+    }
+
+    /// Substitute `{variable.<key>}` references in `text` using the
+    /// manifest's `[variable]` table. Returns an error for an unknown key
+    /// or an unclosed `{`.
+    // Used by the download/extract modules (next branches); only tests call
+    // it for now.
+    #[allow(dead_code)]
+    pub fn resolve(&self, text: &str) -> Result<String> {
+        let mut output = String::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('{') {
+            output.push_str(&rest[..start]);
+            let Some(close) = rest[start..].find('}') else {
+                bail!("unclosed `{{` in variable reference in: {text}");
+            };
+            let expr = &rest[start + 1..start + close];
+            let key = expr
+                .strip_prefix("variable.")
+                .ok_or_else(|| anyhow!("unknown variable reference: {{{expr}}}"))?;
+            let value = self
+                .variables
+                .get(key)
+                .ok_or_else(|| anyhow!("unknown variable: {key}"))?;
+            output.push_str(value);
+            rest = &rest[start + close + 1..];
+        }
+        output.push_str(rest);
+        Ok(output)
     }
 }
 
@@ -183,5 +218,67 @@ install = ["portage"]
         let manifest = parse(content).unwrap();
         assert_eq!(manifest.packages_for("fedora").install, vec!["git"]);
         assert!(manifest.per_distro.contains_key("gentoo"));
+    }
+
+    #[test]
+    fn parses_variable_table() {
+        let content = r#"
+[variable]
+apps_dir = "/opt/apps"
+tmp = "/tmp/dl"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.variables.get("apps_dir").unwrap(), "/opt/apps");
+        assert_eq!(manifest.variables.get("tmp").unwrap(), "/tmp/dl");
+    }
+
+    #[test]
+    fn empty_file_has_no_variables() {
+        let manifest = parse("").unwrap();
+        assert!(manifest.variables.is_empty());
+    }
+
+    #[test]
+    fn resolve_substitutes_variable_references() {
+        let manifest = parse("[variable]\napps_dir = \"/opt/apps\"").unwrap();
+        assert_eq!(
+            manifest
+                .resolve("{variable.apps_dir}/myapp.tar.gz")
+                .unwrap(),
+            "/opt/apps/myapp.tar.gz"
+        );
+    }
+
+    #[test]
+    fn resolve_handles_multiple_references() {
+        let manifest = parse("[variable]\na = \"/a\"\nb = \"/b\"").unwrap();
+        assert_eq!(
+            manifest.resolve("{variable.a}/x/{variable.b}/y").unwrap(),
+            "/a/x//b/y"
+        );
+    }
+
+    #[test]
+    fn resolve_leaves_text_without_references_untouched() {
+        let manifest = parse("[variable]\na = \"/a\"").unwrap();
+        assert_eq!(manifest.resolve("/plain/path").unwrap(), "/plain/path");
+    }
+
+    #[test]
+    fn resolve_errors_on_unknown_variable() {
+        let manifest = parse("[variable]\na = \"/a\"").unwrap();
+        assert!(manifest.resolve("{variable.nope}").is_err());
+    }
+
+    #[test]
+    fn resolve_errors_on_non_variable_reference() {
+        let manifest = parse("[variable]\na = \"/a\"").unwrap();
+        assert!(manifest.resolve("{download.x.dest}").is_err());
+    }
+
+    #[test]
+    fn resolve_errors_on_unclosed_brace() {
+        let manifest = parse("[variable]\na = \"/a\"").unwrap();
+        assert!(manifest.resolve("{variable.a").is_err());
     }
 }

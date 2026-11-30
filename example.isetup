@@ -1,6 +1,10 @@
 # Example Infinity Setup manifest (.isetup)
 # Declares machine configuration; modules translate it per distribution.
 
+# User-defined variables, referenced as {variable.<key>} in other sections.
+[variable]
+apps_dir = "/opt/apps"
+
 [packages]
 # Refresh the package index / check for updates.
 update = true
