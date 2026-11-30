@@ -24,9 +24,24 @@ fn run_step(step: &Step) -> Result<()> {
 }
 
 /// Build the `Command` for a step, prefixing with `sudo` when required.
+/// Commands containing shell operators (`|`, `&&`, `>`...) run through
+/// `sh -c` so the operators are interpreted.
 fn build_command(step: &Step) -> Result<Command> {
     let program = step.argv.first().context("step has no command to run")?;
-    let args = &step.argv[1..];
+
+    if step.needs_shell() {
+        // Run through a shell so operators are interpreted:
+        //   sh -c "<command>"          or          sudo sh -c "<command>"
+        let mut cmd = if step.sudo {
+            let mut sudo = Command::new("sudo");
+            sudo.arg("sh");
+            sudo
+        } else {
+            Command::new("sh")
+        };
+        cmd.arg("-c").arg(&step.command);
+        return Ok(cmd);
+    }
 
     let mut cmd = if step.sudo {
         let mut sudo = Command::new("sudo");
@@ -35,7 +50,7 @@ fn build_command(step: &Step) -> Result<Command> {
     } else {
         Command::new(program)
     };
-    cmd.args(args);
+    cmd.args(&step.argv[1..]);
 
     Ok(cmd)
 }

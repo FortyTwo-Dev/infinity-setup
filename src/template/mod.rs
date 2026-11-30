@@ -105,63 +105,49 @@ fn steps_for_verb(name: &str, kind: VerbKind, value: &VerbValue, verb: &Verb) ->
     }
 
     let description = verb.description.clone().unwrap_or_else(|| name.to_string());
-    let make = |argv: Vec<String>| Step {
-        description: description.clone(),
-        argv,
-        sudo: verb.sudo,
-        allowed_exit_codes: verb.exit_codes.clone(),
+    let make = |command: String| {
+        let argv = command.split_whitespace().map(str::to_string).collect();
+        Step {
+            description: description.clone(),
+            command,
+            argv,
+            sudo: verb.sudo,
+            allowed_exit_codes: verb.exit_codes.clone(),
+        }
     };
 
     match (kind, value) {
         (VerbKind::Flag, VerbValue::Flag(true)) => {
-            vec![make(verbatim_argv(&verb.command))]
+            vec![make(verb.command.clone())]
         }
         (VerbKind::Flag, VerbValue::Flag(false)) => Vec::new(),
         (VerbKind::List, VerbValue::List(list)) if !list.is_empty() => {
-            vec![make(build_argv_list(&verb.command, list))]
+            let mut subs = BTreeMap::new();
+            subs.insert("packages".to_string(), list.join(" "));
+            substitute(&verb.command, &subs).map_or_else(Vec::new, |c| vec![make(c)])
         }
         (VerbKind::List, VerbValue::Items(items)) => items
             .iter()
-            .filter_map(|item| build_argv(&verb.command, item).map(make))
+            .filter_map(|item| substitute(&verb.command, item).map(make))
             .collect(),
         _ => Vec::new(),
     }
 }
 
-/// Split a command into argv verbatim (no placeholder expansion).
-fn verbatim_argv(command: &str) -> Vec<String> {
-    command.split_whitespace().map(str::to_string).collect()
-}
-
-/// Expand a command template into an argv, substituting `{packages}` with the
-/// package list.
-fn build_argv_list(command: &str, packages: &[String]) -> Vec<String> {
-    command
-        .split_whitespace()
-        .flat_map(|word| {
-            if word == "{packages}" {
-                packages.to_vec()
-            } else {
-                vec![word.to_string()]
-            }
-        })
-        .collect()
-}
-
-/// Expand a command template into an argv, substituting each `{key}`
-/// placeholder with the matching field of `subs`. Returns `None` when a
-/// placeholder has no matching key (the step is then skipped).
-fn build_argv(command: &str, subs: &BTreeMap<String, String>) -> Option<Vec<String>> {
-    let mut argv = Vec::new();
+/// Substitute each `{key}` placeholder in `command` with the matching value of
+/// `subs`. Returns `None` when a placeholder has no matching key (the step is
+/// then skipped).
+fn substitute(command: &str, subs: &BTreeMap<String, String>) -> Option<String> {
+    let mut out = String::with_capacity(command.len());
     for word in command.split_whitespace() {
         if word.starts_with('{') && word.ends_with('}') {
-            let key = &word[1..word.len() - 1];
-            argv.push(subs.get(key)?.clone());
+            out.push_str(subs.get(&word[1..word.len() - 1])?);
         } else {
-            argv.push(word.to_string());
+            out.push_str(word);
         }
+        out.push(' ');
     }
-    Some(argv)
+    Some(out.trim_end().to_string())
 }
 
 #[cfg(test)]
@@ -268,38 +254,34 @@ mod tests {
     }
 
     #[test]
-    fn builds_argv_list_with_and_without_packages() {
+    fn substitute_expands_packages_list() {
+        let mut subs = BTreeMap::new();
+        subs.insert("packages".to_string(), "git curl".to_string());
         assert_eq!(
-            build_argv_list("dnf install -y {packages}", &["git".into(), "curl".into()]),
-            vec!["dnf", "install", "-y", "git", "curl"]
+            substitute("dnf install -y {packages}", &subs),
+            Some("dnf install -y git curl".to_string())
         );
         assert_eq!(
-            build_argv_list("dnf check-update", &[]),
-            vec!["dnf", "check-update"]
+            substitute("dnf check-update", &BTreeMap::new()),
+            Some("dnf check-update".to_string())
         );
     }
 
     #[test]
-    fn builds_argv_from_item_placeholders() {
+    fn substitute_expands_item_placeholders() {
         let mut item = BTreeMap::new();
         item.insert("url".to_string(), "https://example.com/f".to_string());
         item.insert("dest".to_string(), "/tmp/f".to_string());
         assert_eq!(
-            build_argv("curl -fSL -o {dest} {url}", &item),
-            Some(vec![
-                "curl".to_string(),
-                "-fSL".to_string(),
-                "-o".to_string(),
-                "/tmp/f".to_string(),
-                "https://example.com/f".to_string()
-            ])
+            substitute("curl -fSL -o {dest} {url}", &item),
+            Some("curl -fSL -o /tmp/f https://example.com/f".to_string())
         );
     }
 
     #[test]
-    fn build_argv_returns_none_on_missing_placeholder() {
+    fn substitute_returns_none_on_missing_placeholder() {
         let item = BTreeMap::new();
-        assert_eq!(build_argv("curl -o {dest} {url}", &item), None);
+        assert_eq!(substitute("curl -o {dest} {url}", &item), None);
     }
 
     #[test]
