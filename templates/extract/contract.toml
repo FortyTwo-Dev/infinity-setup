@@ -1,0 +1,32 @@
+name = "extract"
+order = ["tar", "zip"]
+
+[[distros]]
+id = "fedora"
+manager = "auto"
+template = "auto.sh"
+detect = ["fedora"]
+
+[[distros]]
+id = "debian"
+manager = "auto"
+template = "auto.sh"
+detect = ["debian"]
+
+[[distros]]
+id = "ubuntu"
+manager = "auto"
+template = "auto.sh"
+detect = ["ubuntu"]
+
+[[distros]]
+id = "arch"
+manager = "auto"
+template = "auto.sh"
+detect = ["arch"]
+
+[verbs.tar]
+kind = "list"
+
+[verbs.zip]
+kind = "list"

@@ -25,6 +25,65 @@ pub struct DownloadEntry {
     pub sha256: Option<String>,
 }
 
+/// One `[[extract]]` entry. `source` and `dest` are stored with all
+/// `{...}` references resolved at parse time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractEntry {
+    pub source: String,
+    pub dest: String,
+    /// Explicit format override (e.g. "tar.gz", "zip"). When `None`, the
+    /// format is auto-detected from the `source` extension.
+    pub format: Option<String>,
+}
+
+/// Archive format detected for an extract entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Tar,
+    Zip,
+}
+
+impl ArchiveFormat {
+    /// The contract verb name used for this format.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            ArchiveFormat::Tar => "tar",
+            ArchiveFormat::Zip => "zip",
+        }
+    }
+}
+
+impl ExtractEntry {
+    /// Resolve the archive format: explicit `format` field first, then
+    /// auto-detection from the `source` extension.
+    pub fn detect_format(&self) -> Result<ArchiveFormat> {
+        if let Some(fmt) = &self.format {
+            return match fmt.as_str() {
+                "tar" | "tar.gz" | "tgz" | "tar.xz" | "txz" | "tar.bz2" | "tbz2" => {
+                    Ok(ArchiveFormat::Tar)
+                }
+                "zip" => Ok(ArchiveFormat::Zip),
+                other => bail!("unsupported extract format: {other}"),
+            };
+        }
+        let lower = self.source.to_lowercase();
+        if lower.ends_with(".zip") {
+            Ok(ArchiveFormat::Zip)
+        } else if lower.ends_with(".tar")
+            || lower.ends_with(".tar.gz")
+            || lower.ends_with(".tgz")
+            || lower.ends_with(".tar.xz")
+            || lower.ends_with(".txz")
+            || lower.ends_with(".tar.bz2")
+            || lower.ends_with(".tbz2")
+        {
+            Ok(ArchiveFormat::Tar)
+        } else {
+            bail!("cannot detect archive format of: {}", self.source)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Manifest {
     pub packages: PackagesSpec,
@@ -35,6 +94,8 @@ pub struct Manifest {
     pub variables: BTreeMap<String, String>,
     /// Download entries from `[[download]]` tables.
     pub downloads: Vec<DownloadEntry>,
+    /// Extract entries from `[[extract]]` tables.
+    pub extracts: Vec<ExtractEntry>,
     /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
     /// or `download[0].dest` pointing at the resolved `dest` of a download.
     pub refs: BTreeMap<String, String>,
@@ -48,6 +109,8 @@ struct RawManifest {
     variable: BTreeMap<String, String>,
     #[serde(default)]
     download: Vec<RawDownload>,
+    #[serde(default)]
+    extract: Vec<RawExtract>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -56,6 +119,13 @@ struct RawDownload {
     url: String,
     dest: String,
     sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawExtract {
+    source: String,
+    dest: String,
+    format: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -98,13 +168,15 @@ pub fn parse(content: &str) -> Result<Manifest> {
         .map(|(id, raw_spec)| (id.clone(), raw_spec.overlay(&base)))
         .collect();
 
-    // Resolve {variable.*} in download fields and build the cross-reference
-    // table ({download.<name>.dest}, {download[<i>].dest}) in one pass.
+    // Resolve {variable.*} in download/extract fields and build the
+    // cross-reference table ({download.<name>.dest}, {download[<i>].dest})
+    // in one pass.
     let stencil = Manifest {
         packages: base.clone(),
         per_distro: per_distro.clone(),
         variables: raw.variable.clone(),
         downloads: Vec::new(),
+        extracts: Vec::new(),
         refs: BTreeMap::new(),
     };
 
@@ -126,11 +198,27 @@ pub fn parse(content: &str) -> Result<Manifest> {
         });
     }
 
+    // Extracts may reference download dests, so they resolve after downloads.
+    let stencil = Manifest {
+        downloads: downloads.clone(),
+        refs: refs.clone(),
+        ..stencil
+    };
+    let mut extracts = Vec::new();
+    for e in &raw.extract {
+        extracts.push(ExtractEntry {
+            source: stencil.resolve(&e.source)?,
+            dest: stencil.resolve(&e.dest)?,
+            format: e.format.clone(),
+        });
+    }
+
     Ok(Manifest {
         packages: base,
         per_distro,
         variables: raw.variable,
         downloads,
+        extracts,
         refs,
     })
 }
@@ -196,6 +284,23 @@ impl Manifest {
                 item
             })
             .collect()
+    }
+
+    /// Build the extract items grouped by contract verb (archive format):
+    /// `"tar"` or `"zip"`. Each item carries `source` and `dest` fields.
+    pub fn extract_items(&self) -> Result<BTreeMap<String, Vec<BTreeMap<String, String>>>> {
+        let mut groups: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
+        for e in &self.extracts {
+            let format = e.detect_format()?;
+            let mut item = BTreeMap::new();
+            item.insert("source".to_string(), e.source.clone());
+            item.insert("dest".to_string(), e.dest.clone());
+            groups
+                .entry(format.verb().to_string())
+                .or_default()
+                .push(item);
+        }
+        Ok(groups)
     }
 }
 
@@ -438,5 +543,83 @@ dest = "/tmp/app.tar.gz"
             manifest.downloads[0].url,
             "https://cdn.example.com/app.tar.gz"
         );
+    }
+
+    #[test]
+    fn extract_source_references_download_dest() {
+        let content = r#"
+[variable]
+tmp = "/tmp/dl"
+
+[[download]]
+name = "app"
+url = "https://x/app.tar.gz"
+dest = "{variable.tmp}/app.tar.gz"
+
+[[extract]]
+source = "{download.app.dest}"
+dest = "{variable.tmp}/app"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.extracts.len(), 1);
+        assert_eq!(manifest.extracts[0].source, "/tmp/dl/app.tar.gz");
+        assert_eq!(manifest.extracts[0].dest, "/tmp/dl/app");
+    }
+
+    #[test]
+    fn extract_items_grouped_by_detected_format() {
+        let content = r#"
+[[extract]]
+source = "/tmp/a.tar.gz"
+dest = "/tmp/a"
+
+[[extract]]
+source = "/tmp/b.zip"
+dest = "/tmp/b"
+"#;
+        let manifest = parse(content).unwrap();
+        let groups = manifest.extract_items().unwrap();
+        assert_eq!(groups["tar"].len(), 1);
+        assert_eq!(groups["zip"].len(), 1);
+        assert_eq!(groups["tar"][0]["source"], "/tmp/a.tar.gz");
+    }
+
+    #[test]
+    fn extract_format_detection() {
+        let cases = [
+            ("/x/a.tar", ArchiveFormat::Tar),
+            ("/x/a.tar.gz", ArchiveFormat::Tar),
+            ("/x/a.tgz", ArchiveFormat::Tar),
+            ("/x/a.tar.xz", ArchiveFormat::Tar),
+            ("/x/a.zip", ArchiveFormat::Zip),
+        ];
+        for (src, expected) in cases {
+            let e = ExtractEntry {
+                source: src.to_string(),
+                dest: "/out".to_string(),
+                format: None,
+            };
+            assert_eq!(e.detect_format().unwrap(), expected, "source: {src}");
+        }
+    }
+
+    #[test]
+    fn extract_format_unknown_extension_errors() {
+        let e = ExtractEntry {
+            source: "/x/a.rar".to_string(),
+            dest: "/out".to_string(),
+            format: None,
+        };
+        assert!(e.detect_format().is_err());
+    }
+
+    #[test]
+    fn extract_explicit_format_wins() {
+        let e = ExtractEntry {
+            source: "/x/a.bin".to_string(),
+            dest: "/out".to_string(),
+            format: Some("zip".to_string()),
+        };
+        assert_eq!(e.detect_format().unwrap(), ArchiveFormat::Zip);
     }
 }

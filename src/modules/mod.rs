@@ -1,4 +1,5 @@
 pub mod download;
+pub mod extract;
 pub mod packages;
 pub mod registry;
 
