@@ -3,16 +3,16 @@
 # compiled binary + templates mounted from the build context.
 #
 # Usage:
-#   docker compose build
-#   docker compose run --rm fedora plan test.isetup
-#   docker compose run --rm arch   plan test.isetup
-#   docker compose run --rm debian apply test.isetup   # run with sudo, installs packages
+#   podman compose build
+#   podman compose run --rm fedora plan test.isetup
+#   podman compose run --rm arch   plan test.isetup
+#   podman compose run --rm debian apply test.isetup   # run with sudo, installs packages
 
 services:
   fedora:
     build:
       context: ../..
-      dockerfile: docker/tests/Dockerfile
+      dockerfile: containers/tests/Containerfile
       args:
         BASE_IMAGE: fedora:41
         INSTALL_SUDO: dnf install -y sudo
@@ -20,7 +20,7 @@ services:
   debian:
     build:
       context: ../..
-      dockerfile: docker/tests/Dockerfile
+      dockerfile: containers/tests/Containerfile
       args:
         BASE_IMAGE: debian:bookworm
         INSTALL_SUDO: apt-get update && apt-get install -y sudo
@@ -28,7 +28,7 @@ services:
   ubuntu:
     build:
       context: ../..
-      dockerfile: docker/tests/Dockerfile
+      dockerfile: containers/tests/Containerfile
       args:
         BASE_IMAGE: ubuntu:24.04
         INSTALL_SUDO: apt-get update && apt-get install -y sudo
@@ -36,7 +36,7 @@ services:
   arch:
     build:
       context: ../..
-      dockerfile: docker/tests/Dockerfile
+      dockerfile: containers/tests/Containerfile
       args:
         BASE_IMAGE: archlinux:latest
         INSTALL_SUDO: pacman -Sy --noconfirm sudo

@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # Build args must be declared globally so they are usable in the second FROM.
 ARG BASE_IMAGE
 ARG INSTALL_SUDO
@@ -21,7 +19,7 @@ RUN sh -c "$INSTALL_SUDO"
 
 COPY --from=builder /src/target/release/infinity-setup /usr/local/bin/infinity-setup
 COPY templates /infinity-setup/templates
-COPY docker/tests/test.isetup /infinity-setup/test.isetup
+COPY containers/tests/test.isetup /infinity-setup/test.isetup
 
 WORKDIR /infinity-setup
 ENTRYPOINT ["infinity-setup"]
