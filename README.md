@@ -43,4 +43,20 @@ Add `--distro <id>` to `plan`/`apply` to override the detected distribution.
 - `cargo build`
 - `cargo test`
 
+### Testing on real distributions (QEMU VMs)
+
+`scripts/vm-test.sh` boots a cloud VM with QEMU/KVM and runs
+`detect` / `plan` / `apply` inside it. Base images and VM disks live in
+`vms/` (git-ignored); nothing is installed on the host.
+
+```bash
+scripts/vm-test.sh up fedora      # download image, boot VM, copy payload (ports: fedora 2222, ubuntu 2223, debian 2224, arch 2225)
+scripts/vm-test.sh test fedora    # detect + plan + apply inside the VM
+scripts/vm-test.sh ssh fedora     # open a shell in the VM
+scripts/vm-test.sh down fedora    # stop the VM
+scripts/vm-test.sh status         # list running VMs
+```
+
+Supported distros: `fedora`, `ubuntu`, `debian`, `arch`.
+
 Read `AGENTS.md` before contributing.
