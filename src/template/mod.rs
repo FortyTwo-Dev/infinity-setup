@@ -15,6 +15,9 @@ use crate::template::verbs::{Verb, parse};
 pub enum VerbValue {
     Flag(bool),
     List(Vec<String>),
+    /// One item per entry, each item carrying named fields used as
+    /// placeholders in the template (e.g. `{url}`, `{dest}`, `{sha256}`).
+    Items(Vec<BTreeMap<String, String>>),
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +70,8 @@ impl TemplateSet {
 
     /// Assemble concrete steps for a distribution, following the contract
     /// order. Verbs missing from the template (e.g. `autoremove` on pacman) are
-    /// silently skipped, as are inactive flags and empty lists.
+    /// silently skipped, as are inactive flags, empty lists and items whose
+    /// fields do not cover every placeholder of the command.
     pub fn steps_for(
         &self,
         distro: &DistroSpec,
@@ -75,62 +79,75 @@ impl TemplateSet {
     ) -> Vec<Step> {
         let verbs = self.templates.get(&distro.template);
 
-        self.contract
-            .order
-            .iter()
-            .filter_map(|name| {
-                let kind = self.contract.verbs.get(name)?;
-                let value = values.get(name)?;
-                let verb = verbs.and_then(|v| v.get(name))?;
-                step_for(name, *kind, value, verb)
-            })
-            .collect()
+        let mut steps = Vec::new();
+        for name in &self.contract.order {
+            let Some(kind) = self.contract.verbs.get(name) else {
+                continue;
+            };
+            let Some(value) = values.get(name) else {
+                continue;
+            };
+            let Some(verb) = verbs.and_then(|v| v.get(name)) else {
+                continue;
+            };
+            steps.extend(steps_for_verb(name, *kind, value, verb));
+        }
+        steps
     }
 }
 
-/// Build one step from a verb's declared kind, its runtime value and its
-/// concrete template. Returns `None` when the step must be skipped (inactive
-/// flag, empty list, empty command, or a kind/value mismatch).
-fn step_for(name: &str, kind: VerbKind, value: &VerbValue, verb: &Verb) -> Option<Step> {
+/// Build the steps for one verb. A `List` value yields a single step whose
+/// `{packages}` placeholder expands to the whole list; an `Items` value yields
+/// one step per item, each item's fields substituting the `{placeholders}`.
+fn steps_for_verb(name: &str, kind: VerbKind, value: &VerbValue, verb: &Verb) -> Vec<Step> {
     if verb.command.trim().is_empty() {
-        return None;
+        return Vec::new();
     }
 
-    let packages: Option<&[String]> = match (kind, value) {
-        (VerbKind::Flag, VerbValue::Flag(true)) => None,
-        (VerbKind::Flag, VerbValue::Flag(false)) => return None,
-        (VerbKind::List, VerbValue::List(list)) => {
-            if list.is_empty() {
-                return None;
-            }
-            Some(list)
+    let description = verb.description.clone().unwrap_or_else(|| name.to_string());
+    let make = |command: String| {
+        let argv = command.split_whitespace().map(str::to_string).collect();
+        Step {
+            description: description.clone(),
+            command,
+            argv,
+            sudo: verb.sudo,
+            allowed_exit_codes: verb.exit_codes.clone(),
         }
-        _ => return None,
     };
 
-    let argv = build_argv(&verb.command, packages);
-
-    Some(Step {
-        description: verb.description.clone().unwrap_or_else(|| name.to_string()),
-        argv,
-        sudo: verb.sudo,
-        allowed_exit_codes: verb.exit_codes.clone(),
-    })
+    match (kind, value) {
+        (VerbKind::Flag, VerbValue::Flag(true)) => {
+            vec![make(verb.command.clone())]
+        }
+        (VerbKind::Flag, VerbValue::Flag(false)) => Vec::new(),
+        (VerbKind::List, VerbValue::List(list)) if !list.is_empty() => {
+            let mut subs = BTreeMap::new();
+            subs.insert("packages".to_string(), list.join(" "));
+            substitute(&verb.command, &subs).map_or_else(Vec::new, |c| vec![make(c)])
+        }
+        (VerbKind::List, VerbValue::Items(items)) => items
+            .iter()
+            .filter_map(|item| substitute(&verb.command, item).map(make))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
-/// Expand a command template into an argv, substituting `{packages}` with the
-/// package list when present.
-fn build_argv(command: &str, packages: Option<&[String]>) -> Vec<String> {
-    command
-        .split_whitespace()
-        .flat_map(|word| {
-            if word == "{packages}" {
-                packages.map_or_else(Vec::new, |pkgs| pkgs.to_vec())
-            } else {
-                vec![word.to_string()]
-            }
-        })
-        .collect()
+/// Substitute each `{key}` placeholder in `command` with the matching value of
+/// `subs`. Returns `None` when a placeholder has no matching key (the step is
+/// then skipped).
+fn substitute(command: &str, subs: &BTreeMap<String, String>) -> Option<String> {
+    let mut out = String::with_capacity(command.len());
+    for word in command.split_whitespace() {
+        if word.starts_with('{') && word.ends_with('}') {
+            out.push_str(subs.get(&word[1..word.len() - 1])?);
+        } else {
+            out.push_str(word);
+        }
+        out.push(' ');
+    }
+    Some(out.trim_end().to_string())
 }
 
 #[cfg(test)]
@@ -237,17 +254,126 @@ mod tests {
     }
 
     #[test]
-    fn builds_argv_with_and_without_packages() {
+    fn substitute_expands_packages_list() {
+        let mut subs = BTreeMap::new();
+        subs.insert("packages".to_string(), "git curl".to_string());
         assert_eq!(
-            build_argv(
-                "dnf install -y {packages}",
-                Some(&["git".into(), "curl".into()])
-            ),
-            vec!["dnf", "install", "-y", "git", "curl"]
+            substitute("dnf install -y {packages}", &subs),
+            Some("dnf install -y git curl".to_string())
         );
         assert_eq!(
-            build_argv("dnf check-update", None),
-            vec!["dnf", "check-update"]
+            substitute("dnf check-update", &BTreeMap::new()),
+            Some("dnf check-update".to_string())
+        );
+    }
+
+    #[test]
+    fn substitute_expands_item_placeholders() {
+        let mut item = BTreeMap::new();
+        item.insert("url".to_string(), "https://example.com/f".to_string());
+        item.insert("dest".to_string(), "/tmp/f".to_string());
+        assert_eq!(
+            substitute("curl -fSL -o {dest} {url}", &item),
+            Some("curl -fSL -o /tmp/f https://example.com/f".to_string())
+        );
+    }
+
+    #[test]
+    fn substitute_returns_none_on_missing_placeholder() {
+        let item = BTreeMap::new();
+        assert_eq!(substitute("curl -o {dest} {url}", &item), None);
+    }
+
+    #[test]
+    fn items_generate_one_step_per_entry() {
+        let mut contract = set().contract;
+        contract.order = vec!["fetch".to_string()];
+        contract.verbs.insert("fetch".to_string(), VerbKind::List);
+
+        let mut verb = BTreeMap::new();
+        verb.insert(
+            "fetch".to_string(),
+            Verb {
+                name: "fetch".into(),
+                description: Some("Download".into()),
+                sudo: false,
+                exit_codes: vec![],
+                command: "curl -fSL -o {dest} {url}".into(),
+            },
+        );
+        let mut templates = BTreeMap::new();
+        templates.insert("dnf.sh".to_string(), verb);
+        let set = TemplateSet {
+            contract,
+            templates,
+        };
+
+        let mut item1 = BTreeMap::new();
+        item1.insert("url".to_string(), "https://a".to_string());
+        item1.insert("dest".to_string(), "/tmp/a".to_string());
+        let mut item2 = BTreeMap::new();
+        item2.insert("url".to_string(), "https://b".to_string());
+        item2.insert("dest".to_string(), "/tmp/b".to_string());
+
+        let mut values = BTreeMap::new();
+        values.insert("fetch".to_string(), VerbValue::Items(vec![item1, item2]));
+
+        let distro = set.distro("fedora").unwrap();
+        let steps = set.steps_for(distro, &values);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(
+            steps[0].argv,
+            vec!["curl", "-fSL", "-o", "/tmp/a", "https://a"]
+        );
+        assert_eq!(
+            steps[1].argv,
+            vec!["curl", "-fSL", "-o", "/tmp/b", "https://b"]
+        );
+    }
+
+    #[test]
+    fn items_skip_entries_with_missing_placeholder() {
+        let mut contract = set().contract;
+        contract.order = vec!["verify".to_string()];
+        contract.verbs.insert("verify".to_string(), VerbKind::List);
+
+        let mut verb = BTreeMap::new();
+        verb.insert(
+            "verify".to_string(),
+            Verb {
+                name: "verify".into(),
+                description: None,
+                sudo: false,
+                exit_codes: vec![],
+                command: "echo {sha256} {dest} | sha256sum -c -".into(),
+            },
+        );
+        let mut templates = BTreeMap::new();
+        templates.insert("dnf.sh".to_string(), verb);
+        let set = TemplateSet {
+            contract,
+            templates,
+        };
+
+        let mut with_sha = BTreeMap::new();
+        with_sha.insert("dest".to_string(), "/tmp/a".to_string());
+        with_sha.insert("sha256".to_string(), "abc".to_string());
+        let mut without_sha = BTreeMap::new();
+        without_sha.insert("dest".to_string(), "/tmp/b".to_string());
+
+        let mut values = BTreeMap::new();
+        values.insert(
+            "verify".to_string(),
+            VerbValue::Items(vec![with_sha, without_sha]),
+        );
+
+        let distro = set.distro("fedora").unwrap();
+        let steps = set.steps_for(distro, &values);
+        // The entry without sha256 is skipped.
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0].argv,
+            vec!["echo", "abc", "/tmp/a", "|", "sha256sum", "-c", "-"]
         );
     }
 }

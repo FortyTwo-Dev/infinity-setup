@@ -4,6 +4,7 @@
 # Usage:
 #   scripts/vm-test.sh up <distro>      # download the base image if needed, boot the VM, copy the payload
 #   scripts/vm-test.sh test <distro>    # detect + plan + apply inside the VM
+#   scripts/vm-test.sh e2e <distro> <tests/vm/script.sh>   # run an e2e script inside the VM
 #   scripts/vm-test.sh ssh <distro> [cmd...]
 #   scripts/vm-test.sh down <distro>    # stop the VM
 #   scripts/vm-test.sh status           # list running VMs
@@ -108,7 +109,7 @@ vm_up() {
         > "$distro-qemu.log" 2>&1 & echo $! > "$distro.pid" )
   fi
   wait_ssh
-  [ -x "$ROOT/target/release/infinity-setup" ] || (cd "$ROOT" && cargo build --release -q)
+  ( cd "$ROOT" && cargo build --release -q )
   echo "copying payload (binary, templates, example.isetup) ..."
   scp_vm "$ROOT/target/release/infinity-setup" "$ROOT/example.isetup" "$USER_NAME@localhost:~/"
   scp_vm -r "$ROOT/templates" "$USER_NAME@localhost:~/"
@@ -121,6 +122,25 @@ vm_test() {
   ssh_vm "cd ~ && ./infinity-setup detect \
     && echo '--- plan ---' && ./infinity-setup plan example.isetup \
     && echo '--- apply ---' && ./infinity-setup apply example.isetup; echo APPLY_EXIT=\$?"
+}
+
+# Run an end-to-end script inside the VM. The script lives in tests/vm/ on the
+# host, is copied to the VM, and executed there with bash.
+vm_e2e() {
+  config
+  local script="${1:-}"
+  if [ -z "$script" ]; then
+    echo "usage: $0 e2e <distro> <tests/vm/script.sh>" >&2
+    exit 2
+  fi
+  if [ ! -f "$ROOT/$script" ]; then
+    echo "script not found: $ROOT/$script" >&2
+    exit 2
+  fi
+  local base
+  base="$(basename "$script")"
+  scp_vm "$ROOT/$script" "$USER_NAME@localhost:~/"
+  ssh_vm "chmod +x ~/$base && bash ~/$base"
 }
 
 vm_down() {
@@ -140,8 +160,9 @@ vm_status() {
 case "$cmd" in
   up)     vm_up ;;
   test)   vm_test ;;
+  e2e)   shift 2; vm_e2e "$@" ;;
   down)   vm_down ;;
   status) vm_status ;;
   ssh)    config; shift 2; if [ $# -gt 0 ]; then ssh_vm "$@"; else ssh_vm; fi ;;
-  *)      echo "usage: $0 {up|test|down|status} <distro> | ssh <distro> [cmd...]" >&2; exit 2 ;;
+  *)      echo "usage: $0 {up|test|e2e|down|status} <distro> [script] | ssh <distro> [cmd...]" >&2; exit 2 ;;
 esac

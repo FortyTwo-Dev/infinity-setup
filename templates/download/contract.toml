@@ -1,0 +1,32 @@
+name = "download"
+order = ["fetch", "verify"]
+
+[[distros]]
+id = "fedora"
+manager = "curl"
+template = "curl.sh"
+detect = ["fedora"]
+
+[[distros]]
+id = "debian"
+manager = "curl"
+template = "curl.sh"
+detect = ["debian"]
+
+[[distros]]
+id = "ubuntu"
+manager = "curl"
+template = "curl.sh"
+detect = ["ubuntu"]
+
+[[distros]]
+id = "arch"
+manager = "curl"
+template = "curl.sh"
+detect = ["arch"]
+
+[verbs.fetch]
+kind = "list"
+
+[verbs.verify]
+kind = "list"

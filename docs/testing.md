@@ -35,3 +35,25 @@ Aim for the widest realistic case coverage.
   is unit-testable.
 - Run `cargo test` and ensure it passes before finishing a change.
 - Do not reduce coverage to silence a failing test; fix the test or the code.
+
+## VM end-to-end tests
+
+Unit tests cover the plan logic; the VM tests validate that a module actually
+works on a real distribution (tools present, commands succeed). They run via
+`scripts/vm-test.sh`, which boots a QEMU cloud image per distro (fedora,
+ubuntu, debian, arch) and executes a script inside it.
+
+Each e2e scenario lives in `tests/vm/<name>.sh` and is self-contained: it
+prepares its own fixtures (e.g. a local HTTP server), applies a generated
+`.isetup` manifest with the release binary, and asserts the outcome.
+
+```bash
+scripts/vm-test.sh up fedora                          # boot + copy payload
+scripts/vm-test.sh e2e fedora tests/vm/e2e-download.sh   # run e2e inside the VM
+scripts/vm-test.sh down fedora                        # stop
+```
+
+A scenario prints `E2E_<NAME>_OK` on success and exits non-zero on failure.
+Add a new `tests/vm/e2e-<module>.sh` for each module, and run it on at least
+one distro per supported family (dnf, apt, pacman) when the module's
+behavior is distro-dependent.

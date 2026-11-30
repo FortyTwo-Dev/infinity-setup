@@ -52,16 +52,16 @@ struct RawDistro {
     detect: Vec<String>,
 }
 
-/// Load the module contract from `packages.toml` in `dir`.
+/// Load the module contract from `contract.toml` in `dir`.
 pub fn load(dir: &Path) -> Result<Contract> {
-    let path = dir.join("packages.toml");
+    let path = dir.join("contract.toml");
     let content =
         fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     parse(&content)
 }
 
 pub fn parse(content: &str) -> Result<Contract> {
-    let raw: RawContract = toml::from_str(content).with_context(|| "parsing packages.toml")?;
+    let raw: RawContract = toml::from_str(content).with_context(|| "parsing contract.toml")?;
 
     let verbs = raw
         .verbs

@@ -35,7 +35,7 @@ supported distributions** (data-driven, no hardcoded enum).
 
 Layout under `templates/packages/`:
 
-- `packages.toml` — the **contract**: the module name, the ordered list of
+- `contract.toml` — the **contract**: the module name, the ordered list of
   verbs, the kind of each verb (`flag` for booleans, `list` for package lists),
   and the `[[distros]]` table listing every supported distribution (its `id`,
   its package `manager`, its `template` file, and the `os-release` ids it
@@ -45,7 +45,7 @@ Layout under `templates/packages/`:
   package list is substituted at the `{packages}` placeholder.
 
 ```toml
-# packages.toml
+# contract.toml
 order = ["update", "install"]
 
 [[distros]]
@@ -69,7 +69,7 @@ Rules:
   pacman) is silently skipped.
 - `@requires: sudo` marks the step to run under `sudo`; `@exit-codes` lists
   additional success codes.
-- The order in `packages.toml` is the execution order; it is independent of the
+- The order in `contract.toml` is the execution order; it is independent of the
   order of fields in the `.isetup` manifest.
 - Adding a distribution means adding a `[[distros]]` entry plus a template
   file: no Rust change, no recompilation.
@@ -89,5 +89,5 @@ Rules:
   freezes package-manager semantics into compiled code.
 - **A hardcoded `Distro` enum** : simple but forces a rebuild to add a
   distribution; a user cannot add local support without changing the software.
-- **A single `packages.toml` containing raw commands** : would mix the contract
+- **A single `contract.toml` containing raw commands** : would mix the contract
   and the commands, and TOML is not executable on its own.

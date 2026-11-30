@@ -1,6 +1,25 @@
 # Example Infinity Setup manifest (.isetup)
 # Declares machine configuration; modules translate it per distribution.
 
+# User-defined variables, referenced as {variable.<key>} in other sections.
+[variable]
+apps_dir = "/opt/apps"
+tmp_dir = "/tmp/isetup"
+
+# Files to download. `name` makes the entry referenceable as
+# {download.<name>.dest} in other sections (e.g. [[extract]]).
+[[download]]
+name = "rustup"
+url = "https://sh.rustup.rs"
+dest = "{variable.tmp_dir}/rustup.sh"
+# sha256 = "..."  # optional integrity check
+
+# Archives to extract. `source` may reference {download.<name>.dest};
+# `format` is optional (auto-detected from the source extension).
+# [[extract]]
+# source = "{download.rustup.dest}"
+# dest = "{variable.tmp_dir}/rustup"
+
 [packages]
 # Refresh the package index / check for updates.
 update = true

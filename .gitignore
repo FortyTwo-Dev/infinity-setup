@@ -24,3 +24,4 @@ credentials.json
 .ai/
 .agents/skills/
 .ibrain/
+*.pid

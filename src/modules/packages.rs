@@ -52,6 +52,10 @@ mod tests {
         Manifest {
             packages: spec,
             per_distro: Default::default(),
+            variables: Default::default(),
+            downloads: Vec::new(),
+            extracts: Vec::new(),
+            refs: Default::default(),
         }
     }
 
@@ -84,6 +88,10 @@ mod tests {
                 autoremove: true,
             },
             per_distro: Default::default(),
+            variables: Default::default(),
+            downloads: Vec::new(),
+            extracts: Vec::new(),
+            refs: Default::default(),
         };
         let plan = module.plan("arch", &manifest).unwrap();
         assert!(plan.is_empty());
