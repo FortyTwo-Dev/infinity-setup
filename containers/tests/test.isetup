@@ -1,3 +1,0 @@
-[packages]
-update = true
-install = ["curl", "htop"]
