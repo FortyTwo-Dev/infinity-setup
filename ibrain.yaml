@@ -1,0 +1,18 @@
+content:
+  rules: .ai/rules
+
+packs:
+  - source: path
+    path: "~/.iapp/ibrain/packs/github.com/FortyTwo-Dev/ibrain-packs/global"
+    priority: 0
+  - source: path
+    path: "~/.iapp/ibrain/packs/github.com/FortyTwo-Dev/ibrain-packs/rust"
+  - source: path
+    path: "~/.iapp/ibrain/packs/github.com/FortyTwo-Dev/ibrain-packs/containers"
+  - source: path
+    path: "~/.iapp/ibrain/packs/github.com/FortyTwo-Dev/ibrain-packs/ci"
+  - source: git
+    url: "https://github.com/FortyTwo-Dev/iproject-ibrain-packs"
+    ref: "main"
+    pack: "infinity-setup"
+    layer: project
