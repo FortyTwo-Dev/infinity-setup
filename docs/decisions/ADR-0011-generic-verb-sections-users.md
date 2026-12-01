@@ -77,6 +77,7 @@ supported distributions (`useradd`, `usermod`, `groupadd`, `groupdel` and
 | `user-uid` | `name`, `uid` | `usermod -u @{uid} @{name}` | |
 | `user-gid` | `name`, `gid` | `usermod -g @{gid} @{name}` | |
 | `user-home` | `name`, `home` | `usermod -d @{home} -m @{name}` | |
+| `user-chown` | `name`, `home` | `chown -R @{name}: @{home}` | |
 | `user-shell` | `name`, `shell` | `usermod -s @{shell} @{name}` | |
 | `user-groups` | `name`, `groups` | `usermod -aG @{groups} @{name}` | |
 | `user-subuid` | `name`, `start`, `end` | `grep -q '^@{name}:' /etc/subuid \|\| usermod --add-subuids @{start}-@{end} @{name}` | |
@@ -102,6 +103,8 @@ collide). An explicit gid is corrected afterwards with `group-gid` and
 `user-subuid` and `user-subgid` only add a range when the account has none.
 A range already assigned by `useradd` (the Fedora default) is never rewritten:
 the tool guarantees "this account has subordinate IDs", not an exact range.
+`defaults` applies per field: an item that provides only `start` leaves `end`
+at its default, and vice versa.
 
 **4. List values become items keyed `name`.** `group = ["docker"]` is a list
 whose entries become items `{name = "docker"}`, one command per entry — a
@@ -109,16 +112,18 @@ single account or group per invocation, exactly the ADR-0010 rendering rule.
 The conversion helper private to `firewalld` is shared, with the target field
 as a parameter (`value` for firewalld, `name` for users).
 
-**5. Validation split.**
+**5. Validation split: the engine, not a manifest police.**
 
-- Generic, in `manifest.rs`: `uid`, `gid`, `start` and `end` are decimal ids
-  in `1..=4294967294` (`0` is root, `4294967295` is `(uid_t)-1`). `start` and
-  `end` travel together: exactly one present, or `start >= end`, is a parse
-  error. Verb-agnostic, like the `port`/`to_port`/`proto` checks of ADR-0010.
-- Not in Rust: login, group and shell syntax. A charset rule on `name` would
-  reject a custom verb that uses the field for something else; the template
-  fails loudly at apply, and `check` catches missing fields through `strict`.
-- Verb names and kinds, in `TemplateSet::validate_values` (unchanged).
+- In Rust: only what the engine needs to function — the three value shapes,
+  and the verb names and kinds, in `TemplateSet::validate_values`. The numeric
+  value of `uid`, `gid`, `start` and `end`, the coherence of a `start`/`end`
+  range, and the syntax of a login, a group or a shell are **not** validated.
+- A malformed value fails at `apply`, loudly, in the command (`usermod`
+  rejects it); `check` catches a *missing* field through `strict`. Writing a
+  manifest that works is the manifest author's job, by design: the project
+  ships an engine, not an opinionated turnkey configuration.
+- This deliberately stops short of the field-level checks ADR-0010 added for
+  `port`/`to_port`/`proto`; those predate this ADR and are left as they are.
 
 **6. Module and registry.** `src/modules/users.rs` names no verb: it loads
 `templates/users/`, checks the distribution, converts lists to items,
@@ -147,10 +152,9 @@ the account, asserting each state with `getent`, `id`, `grep /etc/subuid` and
   contract, and the manifest grows one entry per attribute (a dozen entries
   for `appmgr`). `useradd -U` and an explicit same-name group are mutually
   exclusive. An existing subordinate ID range is never rewritten.
-- **Trade-offs**: numeric `uid`/`gid`/`start`/`end` validation is field-based
-  and therefore applies to any custom verb carrying those names; that is the
-  price of catching the mistakes, the same trade ADR-0010 accepted for
-  `port`/`proto`.
+- **Trade-offs**: a malformed id or an incoherent `start`/`end` range is only
+  caught at `apply`, not at `check`; the engine does not police manifest
+  values by design. The cost of that freedom is a later, less precise error.
 
 ## Deferred
 
