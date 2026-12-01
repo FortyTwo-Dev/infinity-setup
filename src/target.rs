@@ -41,7 +41,7 @@ impl TargetUser {
 
 /// Reject a target name that could change the meaning of the `getent` command
 /// line or cannot be a login.
-fn validate_name(name: &str) -> Result<()> {
+pub fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.starts_with('-')
         || name
@@ -56,7 +56,7 @@ fn validate_name(name: &str) -> Result<()> {
 /// Parse one `passwd` line (`name:passwd:uid:gid:gecos:home:shell`).
 fn parse_passwd_line(line: &str) -> Result<TargetUser> {
     let fields: Vec<&str> = line.split(':').collect();
-    if fields.len() < 7 || fields[0].is_empty() {
+    if fields.len() != 7 || fields[0].is_empty() {
         bail!("malformed passwd line: {line}");
     }
     let name = fields[0];
@@ -108,5 +108,35 @@ mod tests {
     #[test]
     fn rejects_an_empty_name() {
         assert!(parse_passwd_line(":x:1500:1500::/home/appmgr:/bin/bash").is_err());
+    }
+
+    #[test]
+    fn rejects_a_relative_home() {
+        assert!(parse_passwd_line("appmgr:x:1500:1500::relative:/bin/bash").is_err());
+    }
+
+    #[test]
+    fn rejects_an_extra_field() {
+        assert!(parse_passwd_line("a:x:1:1::/home/a:/bin/sh:extra").is_err());
+    }
+
+    #[test]
+    fn accepts_a_plain_login() {
+        assert!(validate_name("appmgr").is_ok());
+        assert!(validate_name("app_mgr-1").is_ok());
+    }
+
+    #[test]
+    fn rejects_option_like_names() {
+        assert!(validate_name("--service=files").is_err());
+        assert!(validate_name("-root").is_err());
+        assert!(TargetUser::resolve("--service=files").is_err());
+    }
+
+    #[test]
+    fn rejects_separators_and_spaces() {
+        for name in ["", "app:mgr", "app/mgr", "app\\mgr", "app mgr", "app\nmgr"] {
+            assert!(validate_name(name).is_err(), "name: {name:?}");
+        }
     }
 }

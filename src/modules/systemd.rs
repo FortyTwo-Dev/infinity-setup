@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 
 use crate::config::Config;
 use crate::manifest::Manifest;
@@ -38,10 +38,11 @@ impl Module for SystemdModule {
             return Ok(Plan::default());
         }
 
-        // ADR-0012: with target_user, drive another account's rootless manager
-        // from a root run. Without it, the invoking user is the target.
-        let target = target_user(config, manifest)?;
-        let template = if target.is_some() || config.user_mode {
+        // ADR-0012: a configured target selects the rootless template; the
+        // account itself is resolved only when a step actually renders, so an
+        // inactive section does not require the account to exist yet.
+        let target_configured = config.target_name(manifest).is_some();
+        let template = if target_configured || config.user_mode {
             "user.sh"
         } else {
             "system.sh"
@@ -50,7 +51,7 @@ impl Module for SystemdModule {
         if rendered.is_empty() {
             return Ok(Plan::default());
         }
-        let Some(target) = target else {
+        let Some(target) = config.target(manifest)? else {
             return Ok(Plan { steps: rendered });
         };
 
@@ -70,22 +71,6 @@ impl Module for SystemdModule {
         );
         Ok(Plan { steps })
     }
-}
-
-/// Resolve the effective `target_user` (ADR-0012) when configured; it implies
-/// rootless mode. The manifest value wins over the config default.
-fn target_user(config: &Config, manifest: &Manifest) -> Result<Option<TargetUser>> {
-    let Some(name) = manifest
-        .target_user
-        .as_deref()
-        .or(config.target_user.as_deref())
-    else {
-        return Ok(None);
-    };
-    if !config.user_mode {
-        bail!("`target_user` requires `user_mode = true`");
-    }
-    Ok(Some(TargetUser::resolve(name)?))
 }
 
 /// A root command of the target preflight (`loginctl`, `systemctl`).
@@ -406,7 +391,11 @@ mod tests {
         let module = SystemdModule;
         let manifest = manifest_with("[systemd]\nreload = true\nstart = [\"a.socket\"]\n");
         let config = Config {
-            target_user: Some("root".to_string()),
+            resolved_target: Some(crate::target::TargetUser {
+                name: "appmgr".to_string(),
+                uid: 4711,
+                home: "/home/appmgr".into(),
+            }),
             ..Config::default()
         };
         let plan = module.plan("fedora", &manifest, &config).unwrap();
@@ -415,34 +404,34 @@ mod tests {
         assert_eq!(plan.steps.len(), 4);
         assert_eq!(
             cmd(&plan.steps[0]).argv,
-            vec!["loginctl", "enable-linger", "root"]
+            vec!["loginctl", "enable-linger", "appmgr"]
         );
         assert_eq!(
             cmd(&plan.steps[1]).argv,
-            vec!["systemctl", "start", "user@0.service"]
+            vec!["systemctl", "start", "user@4711.service"]
         );
         assert_eq!(
             cmd(&plan.steps[2]).command,
-            "runuser -u root -- env XDG_RUNTIME_DIR=/run/user/0 \
-             DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus \
+            "runuser -u appmgr -- env XDG_RUNTIME_DIR=/run/user/4711 \
+             DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4711/bus \
              systemctl --user daemon-reload"
         );
         assert!(!cmd(&plan.steps[2]).sudo);
         assert!(!cmd(&plan.steps[2]).shell);
         assert_eq!(
             cmd(&plan.steps[3]).command,
-            "runuser -u root -- env XDG_RUNTIME_DIR=/run/user/0 \
-             DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus \
+            "runuser -u appmgr -- env XDG_RUNTIME_DIR=/run/user/4711 \
+             DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4711/bus \
              systemctl --user start a.socket"
         );
     }
 
     #[test]
-    fn target_user_with_no_rendered_step_does_not_start_the_manager() {
+    fn target_user_with_no_rendered_step_does_not_resolve_the_target() {
         let module = SystemdModule;
         let manifest = manifest_with("[systemd]\nreload = false\nstart = []\n");
         let config = Config {
-            target_user: Some("root".to_string()),
+            target_user: Some("no-such-user-xyz".to_string()),
             ..Config::default()
         };
         assert!(
@@ -463,26 +452,6 @@ mod tests {
             ..Config::default()
         };
         assert!(module.plan("fedora", &manifest, &config).is_err());
-    }
-
-    #[test]
-    fn manifest_target_user_wins_over_config_target_user() {
-        let module = SystemdModule;
-        let manifest = manifest_with("target_user = \"root\"\n\n[systemd]\nreload = true\n");
-        let config = Config {
-            target_user: Some("daemon".to_string()),
-            ..Config::default()
-        };
-        let plan = module.plan("fedora", &manifest, &config).unwrap();
-
-        assert_eq!(
-            cmd(&plan.steps[0]).argv,
-            vec!["loginctl", "enable-linger", "root"]
-        );
-        assert_eq!(
-            cmd(&plan.steps[1]).argv,
-            vec!["systemctl", "start", "user@0.service"]
-        );
     }
 
     #[test]
@@ -532,7 +501,11 @@ mod tests {
 
         let config = Config {
             templates_dir: dir.clone(),
-            target_user: Some("root".to_string()),
+            resolved_target: Some(crate::target::TargetUser {
+                name: "appmgr".to_string(),
+                uid: 4711,
+                home: "/home/appmgr".into(),
+            }),
             ..Config::default()
         };
         let manifest = manifest_with("[systemd]\nstart = [\"a.socket\"]\n");

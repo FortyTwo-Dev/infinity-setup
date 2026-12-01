@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::manifest::Manifest;
+use crate::target::{TargetUser, validate_name};
+
 /// Path of the system-wide config file: the last file consulted before the
 /// built-in defaults (ADR-0006).
 pub const SYSTEM_CONFIG_PATH: &str = "/etc/infinity-setup/config.toml";
@@ -21,6 +24,10 @@ pub struct Config {
     /// resolved with `getent passwd` when a module needs it. `None` targets the
     /// invoking user. Requires `user_mode = true`.
     pub target_user: Option<String>,
+    /// Resolved target for the current manifest, when the caller already
+    /// resolved it (tests) or cached it. Not read from the config file: the
+    /// modules resolve `target()` lazily when this is `None`.
+    pub resolved_target: Option<TargetUser>,
 }
 
 impl Default for Config {
@@ -29,6 +36,7 @@ impl Default for Config {
             templates_dir: PathBuf::from("templates"),
             user_mode: true,
             target_user: None,
+            resolved_target: None,
         }
     }
 }
@@ -45,16 +53,57 @@ impl Config {
     pub fn parse(content: &str) -> Result<Config> {
         let raw: RawConfig = toml::from_str(content).context("parsing config file")?;
         let user_mode = raw.user_mode.unwrap_or(true);
-        if raw.target_user.is_some() && !user_mode {
-            bail!("`target_user` requires `user_mode = true` (rootless)");
+        let target_user = raw.target_user;
+        if let Some(name) = &target_user {
+            validate_name(name).context("parsing `target_user`")?;
+            if !user_mode {
+                bail!("`target_user` requires `user_mode = true` (rootless)");
+            }
         }
         Ok(Config {
             templates_dir: raw
                 .templates_dir
                 .unwrap_or_else(|| PathBuf::from("templates")),
             user_mode,
-            target_user: raw.target_user,
+            target_user,
+            resolved_target: None,
         })
+    }
+
+    /// The effective target name for one manifest: the manifest value wins over
+    /// the machine default.
+    pub fn target_name<'a>(&'a self, manifest: &'a Manifest) -> Option<&'a str> {
+        manifest
+            .target_user
+            .as_deref()
+            .or(self.target_user.as_deref())
+    }
+
+    /// Validate the target configuration without resolving the account, so a
+    /// bootstrap manifest is not blocked by an account it is about to create.
+    pub fn check_target(&self, manifest: &Manifest) -> Result<()> {
+        let Some(name) = self.target_name(manifest) else {
+            return Ok(());
+        };
+        if !self.user_mode {
+            bail!("`target_user` requires `user_mode = true` (rootless)");
+        }
+        validate_name(name)
+    }
+
+    /// The resolved target for one manifest: the injected value when present,
+    /// otherwise a `getent passwd` lookup.
+    pub fn target(&self, manifest: &Manifest) -> Result<Option<TargetUser>> {
+        if let Some(target) = &self.resolved_target {
+            return Ok(Some(target.clone()));
+        }
+        let Some(name) = self.target_name(manifest) else {
+            return Ok(None);
+        };
+        if !self.user_mode {
+            bail!("`target_user` requires `user_mode = true` (rootless)");
+        }
+        Ok(Some(TargetUser::resolve(name)?))
     }
 
     /// The template directory of one module, e.g. `templates_dir_for("quadlet")`.
@@ -165,6 +214,56 @@ mod tests {
     fn parse_rejects_target_user_in_rootful_mode() {
         let err = Config::parse("target_user = \"appmgr\"\nuser_mode = false\n").unwrap_err();
         assert!(err.to_string().contains("target_user"), "got: {err}");
+    }
+
+    #[test]
+    fn parse_rejects_an_invalid_target_name() {
+        assert!(Config::parse("target_user = \"--service=files\"\n").is_err());
+    }
+
+    #[test]
+    fn target_name_prefers_the_manifest() {
+        let config = Config {
+            target_user: Some("machine".into()),
+            ..Config::default()
+        };
+        let manifest = crate::manifest::parse("target_user = \"manifest\"\n").unwrap();
+        assert_eq!(config.target_name(&manifest), Some("manifest"));
+
+        let manifest = crate::manifest::parse("").unwrap();
+        assert_eq!(config.target_name(&manifest), Some("machine"));
+    }
+
+    #[test]
+    fn check_target_rejects_rootful_mode() {
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        let manifest = crate::manifest::parse("target_user = \"root\"\n").unwrap();
+        assert!(config.check_target(&manifest).is_err());
+    }
+
+    #[test]
+    fn check_target_rejects_an_invalid_manifest_name() {
+        let config = Config::default();
+        let manifest = crate::manifest::parse("target_user = \"--service=files\"\n").unwrap();
+        assert!(config.check_target(&manifest).is_err());
+    }
+
+    #[test]
+    fn target_returns_the_resolved_value_without_lookup() {
+        let target = TargetUser {
+            name: "appmgr".into(),
+            uid: 4711,
+            home: PathBuf::from("/home/appmgr"),
+        };
+        let config = Config {
+            resolved_target: Some(target.clone()),
+            ..Config::default()
+        };
+        let manifest = crate::manifest::parse("").unwrap();
+        assert_eq!(config.target(&manifest).unwrap(), Some(target));
     }
 
     #[test]

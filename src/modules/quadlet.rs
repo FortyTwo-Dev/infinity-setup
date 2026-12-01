@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 
 use crate::config::Config;
 use crate::manifest::{Manifest, QuadletDirs};
 use crate::plan::Plan;
-use crate::target::TargetUser;
 use crate::template::{TemplateSet, VerbValue};
 
 use super::Module;
@@ -32,22 +31,10 @@ impl Module for QuadletModule {
         if manifest.quadlets.is_empty() {
             return Ok(Plan::default());
         }
-        // ADR-0012: with target_user, the units belong to another account's
-        // home and are chowned to it; without it, the invoking user is the
-        // target, as before.
-        let target = match manifest
-            .target_user
-            .as_deref()
-            .or(config.target_user.as_deref())
-        {
-            Some(name) => {
-                if !config.user_mode {
-                    bail!("`target_user` requires `user_mode = true`");
-                }
-                Some(TargetUser::resolve(name)?)
-            }
-            None => None,
-        };
+        // ADR-0012: with target_user, the units are root-owned system paths
+        // read by another account's rootless manager; without it, the invoking
+        // user is the target, as before.
+        let target = config.target(manifest)?;
         let home = match &target {
             Some(target) => target.home.to_string_lossy().into_owned(),
             None => std::env::var("HOME").context("HOME is not set")?,
@@ -326,7 +313,11 @@ socket = ["8443/tcp"]
 "#,
         );
         let config = Config {
-            target_user: Some("root".to_string()),
+            resolved_target: Some(crate::target::TargetUser {
+                name: "appmgr".to_string(),
+                uid: 4711,
+                home: "/home/appmgr".into(),
+            }),
             ..Config::default()
         };
         let plan = module.plan("fedora", &manifest, &config).unwrap();
@@ -340,34 +331,9 @@ socket = ["8443/tcp"]
         let container = write(&plan.steps[1]);
         assert_eq!(
             container.dest,
-            "/etc/containers/systemd/users/0/traefik.container"
+            "/etc/containers/systemd/users/4711/traefik.container"
         );
         assert_eq!(container.owner, None);
-    }
-
-    #[test]
-    fn manifest_target_user_wins_over_config_target_user() {
-        let module = QuadletModule;
-        let manifest = manifest_with(
-            r#"
-target_user = "root"
-
-[[quadlet]]
-name = "app"
-image = "docker.io/app@sha256:def"
-"#,
-        );
-        let config = Config {
-            target_user: Some("daemon".to_string()),
-            ..Config::default()
-        };
-        let plan = module.plan("fedora", &manifest, &config).unwrap();
-
-        assert_eq!(
-            write(&plan.steps[0]).dest,
-            "/etc/containers/systemd/users/0/app.container"
-        );
-        assert_eq!(write(&plan.steps[0]).owner, None);
     }
 
     #[test]

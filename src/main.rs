@@ -143,7 +143,7 @@ fn detect(config: &Config) -> Result<()> {
     }
 }
 
-/// `target_user` writes under another account's home and calls `runuser`, so
+/// `target_user` writes root-owned system paths and calls `runuser`, so
 /// `apply` must run as root (ADR-0012). `plan` and `check` only render steps
 /// and stay unprivileged.
 fn require_root() -> Result<()> {
@@ -163,7 +163,8 @@ fn require_root() -> Result<()> {
 
 fn target(command: &str, path: &str, distro: Option<&str>, config: &Config) -> Result<()> {
     let manifest = manifest::load(Path::new(path))?;
-    if command == "apply" && (config.target_user.is_some() || manifest.target_user.is_some()) {
+    config.check_target(&manifest)?;
+    if command == "apply" && config.target_name(&manifest).is_some() {
         require_root()?;
     }
     let distro_id = match distro {
@@ -197,6 +198,7 @@ fn target(command: &str, path: &str, distro: Option<&str>, config: &Config) -> R
 /// placeholders, missing @dest or empty bodies) and report per module.
 fn check(path: &str, distro: Option<&str>, config: &Config) -> Result<()> {
     let manifest = manifest::load(Path::new(path))?;
+    config.check_target(&manifest)?;
     let distro_id = match distro {
         Some(id) => id.to_string(),
         None => current_distro(config)?,
@@ -279,6 +281,16 @@ mod tests {
     fn parse_target_args_requires_at_least_one_manifest() {
         assert!(parse_target_args(&args(&["--distro", "fedora"])).is_err());
         assert!(parse_target_args(&[]).is_err());
+    }
+
+    #[test]
+    fn check_rejects_manifest_target_in_rootful_mode() {
+        let path = temp_manifest("target-rootful", "target_user = \"root\"\n");
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        assert!(check(path.to_str().unwrap(), Some("fedora"), &config).is_err());
     }
 
     #[test]
