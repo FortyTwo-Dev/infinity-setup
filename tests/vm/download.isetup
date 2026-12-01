@@ -7,5 +7,5 @@ tmp_dir = "/tmp/isetup-test"
 [[download]]
 name = "fedora-checksum"
 url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-45-1.4-x86_64-CHECKSUM"
-dest = "{variable.tmp_dir}/Fedora-Cloud-45-1.4-x86_64-CHECKSUM"
+dest = "@{variable.tmp_dir}/Fedora-Cloud-45-1.4-x86_64-CHECKSUM"
 # sha256 = "..."  # fill in to also exercise the verify step

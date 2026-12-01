@@ -19,7 +19,7 @@ mkdir -p "$WORK/src"
 echo "file-module-payload" > "$WORK/src/payload.txt"
 echo "to-be-moved" > "$WORK/src/movable.txt"
 
-# Manifest: refs resolved at parse time ({variable.*}); the copy entry also
+# Manifest: refs resolved at parse time (@{variable.*}); the copy entry also
 # carries a mode, the move entry an owner, so both yield a second step.
 cat > "$WORK/file-test.isetup" <<EOF
 [variable]
@@ -27,24 +27,24 @@ work = "$WORK"
 user = "$USER"
 
 [[file]]
-source = "{variable.work}/src/payload.txt"
-dest = "{variable.work}/out/copied.txt"
+source = "@{variable.work}/src/payload.txt"
+dest = "@{variable.work}/out/copied.txt"
 mode = "640"
 
 [[file]]
 op = "mkdir"
-dest = "{variable.work}/out"
+dest = "@{variable.work}/out"
 
 [[file]]
 op = "move"
-source = "{variable.work}/src/movable.txt"
-dest = "{variable.work}/out/moved.txt"
-owner = "{variable.user}"
+source = "@{variable.work}/src/movable.txt"
+dest = "@{variable.work}/out/moved.txt"
+owner = "@{variable.user}"
 
 [[file]]
 op = "symlink"
-source = "{variable.work}/out/copied.txt"
-dest = "{variable.work}/link.txt"
+source = "@{variable.work}/out/copied.txt"
+dest = "@{variable.work}/link.txt"
 EOF
 
 cd "$HOME"

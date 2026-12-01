@@ -32,7 +32,7 @@ tmp_dir = "$WORK"
 [[download]]
 name = "payload"
 url = "http://127.0.0.1:8765/payload.txt"
-dest = "{variable.tmp_dir}/downloaded.txt"
+dest = "@{variable.tmp_dir}/downloaded.txt"
 sha256 = "$SHA"
 EOF
 

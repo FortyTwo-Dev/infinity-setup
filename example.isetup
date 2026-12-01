@@ -1,36 +1,47 @@
 # Example Infinity Setup manifest (.isetup)
 # Declares machine configuration; modules translate it per distribution.
 
-# User-defined variables, referenced as {variable.<key>} in other sections.
+# User-defined variables, referenced as @{variable.<key>} in other sections.
 [variable]
 apps_dir = "/opt/apps"
 tmp_dir = "/tmp/isetup"
 
 # Files to download. `name` makes the entry referenceable as
-# {download.<name>.dest} in other sections (e.g. [[extract]]).
+# @{download.<name>.dest} in other sections (e.g. [[extract]]).
 [[download]]
 name = "rustup"
 url = "https://sh.rustup.rs"
-dest = "{variable.tmp_dir}/rustup.sh"
+dest = "@{variable.tmp_dir}/rustup.sh"
 # sha256 = "..."  # optional integrity check
 
-# Archives to extract. `source` may reference {download.<name>.dest};
+# Archives to extract. `source` may reference @{download.<name>.dest};
 # `format` is optional (auto-detected from the source extension).
 # [[extract]]
-# source = "{download.rustup.dest}"
-# dest = "{variable.tmp_dir}/rustup"
+# source = "@{download.rustup.dest}"
+# dest = "@{variable.tmp_dir}/rustup"
 
 # Files and directories to manage. `op` is `copy` (default), `move`,
 # `symlink` (source = target, dest = link name) or `mkdir` (no `source`).
 # `mode` (chmod) and `owner` (chown, run with sudo) are optional post-steps.
 [[file]]
 op = "mkdir"
-dest = "{variable.apps_dir}"
+dest = "@{variable.apps_dir}"
 
 [[file]]
-source = "{download.rustup.dest}"
-dest = "{variable.apps_dir}/rustup.sh"
+source = "@{download.rustup.dest}"
+dest = "@{variable.apps_dir}/rustup.sh"
 mode = "755"
+
+# A [[file]] entry can also carry inline `content` instead of `source`
+# (mutually exclusive; the default op must stay `copy`). References are
+# resolved at parse time; literal { and } are kept as-is, so JSON/YAML
+# snippets work. `mode`/`owner` still apply after the write.
+# [[file]]
+# dest = "@{variable.apps_dir}/myapp/config.json"
+# content = """
+# {"name": "myapp", "dir": "@{variable.apps_dir}"}
+# """
+# mode = "640"
 
 # systemd units to reload/start/restart after the files above are in place.
 # Rootless (user_mode = true, default) drives `systemctl --user`; rootful

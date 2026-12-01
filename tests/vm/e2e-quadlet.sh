@@ -25,23 +25,23 @@ sudo loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 # the container stays a quadlet file.
 cat > "$HOME/templates/quadlet/testapp.unit" <<'EOF'
 # @verb: socket
-# @dest: {systemd_dir}/{name}.socket
-# @description: {name} socket unit
+# @dest: @{systemd_dir}/@{name}.socket
+# @description: @{name} socket unit
 [Unit]
-Description={name} socket activation
+Description=@{name} socket activation
 [Socket]
-{listen_lines}
+@{listen_lines}
 [Install]
 WantedBy=sockets.target
 
 # @verb: container
-# @dest: {quadlet_dir}/{name}.container
-# @description: {name} container unit
+# @dest: @{quadlet_dir}/@{name}.container
+# @description: @{name} container unit
 [Unit]
-Description={name}
+Description=@{name}
 [Container]
-Image={image}
-ContainerName={name}
+Image=@{image}
+ContainerName=@{name}
 NoNewPrivileges=true
 DropCapability=ALL
 [Service]
@@ -90,10 +90,10 @@ ss -uln | grep -E ':8443'
 # Negative: check must fail on an unbound placeholder in the template.
 cat > "$HOME/templates/quadlet/bad.unit" <<'EOF'
 # @verb: container
-# @dest: {home}/.config/containers/systemd/{name}.container
+# @dest: @{home}/.config/containers/systemd/@{name}.container
 [Container]
-Image={image}
-Bogus={nonexistent_field}
+Image=@{image}
+Bogus=@{nonexistent_field}
 EOF
 cat > "$WORK/bad.isetup" <<'EOF'
 [[quadlet]]
