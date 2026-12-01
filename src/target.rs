@@ -14,12 +14,15 @@ pub struct TargetUser {
 
 impl TargetUser {
     /// Resolve an account by name with `getent passwd`, so the lookup follows
-    /// NSS (LDAP, sssd) instead of reading `/etc/passwd` directly.
+    /// NSS (LDAP, sssd) instead of reading `/etc/passwd` directly. The name is
+    /// validated and the operand is passed after `--`, so a value starting
+    /// with `-` cannot become a `getent` option.
     pub fn resolve(name: &str) -> Result<Self> {
+        validate_name(name)?;
         let output = Command::new("getent")
-            .args(["passwd", name])
+            .args(["passwd", "--", name])
             .output()
-            .with_context(|| format!("running `getent passwd {name}`"))?;
+            .with_context(|| format!("running `getent passwd -- {name}`"))?;
         if !output.status.success() {
             bail!("unknown user: {name}");
         }
@@ -28,14 +31,26 @@ impl TargetUser {
             .lines()
             .next()
             .ok_or_else(|| anyhow!("getent returned no line for `{name}`"))?;
-        parse_passwd_line(line)
+        let user = parse_passwd_line(line)?;
+        if user.name != name {
+            bail!("getent returned `{}` for `{name}`", user.name);
+        }
+        Ok(user)
     }
+}
 
-    /// The `owner` value used for the files written for this account:
-    /// `chown "<name>:"` sets the account's login group.
-    pub fn owner(&self) -> String {
-        format!("{}:", self.name)
+/// Reject a target name that could change the meaning of the `getent` command
+/// line or cannot be a login.
+fn validate_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.starts_with('-')
+        || name
+            .chars()
+            .any(|c| c == ':' || c == '/' || c == '\\' || c.is_whitespace() || c.is_control())
+    {
+        bail!("invalid target user: `{name}`");
     }
+    Ok(())
 }
 
 /// Parse one `passwd` line (`name:passwd:uid:gid:gecos:home:shell`).
@@ -51,6 +66,9 @@ fn parse_passwd_line(line: &str) -> Result<TargetUser> {
     let home = fields[5];
     if home.is_empty() {
         bail!("account `{name}` has no home directory");
+    }
+    if !home.starts_with('/') {
+        bail!("account `{name}` has a non-absolute home: {home}");
     }
     Ok(TargetUser {
         name: name.to_string(),
@@ -70,12 +88,6 @@ mod tests {
         assert_eq!(user.name, "appmgr");
         assert_eq!(user.uid, 1500);
         assert_eq!(user.home, PathBuf::from("/home/appmgr"));
-    }
-
-    #[test]
-    fn owner_uses_the_login_group() {
-        let user = parse_passwd_line("appmgr:x:1500:1500::/home/appmgr:/bin/bash").unwrap();
-        assert_eq!(user.owner(), "appmgr:");
     }
 
     #[test]
