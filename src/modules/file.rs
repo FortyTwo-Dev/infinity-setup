@@ -1,21 +1,19 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use anyhow::{Result, anyhow};
 
+use crate::config::Config;
 use crate::manifest::Manifest;
 use crate::plan::Plan;
 use crate::template::{TemplateSet, VerbValue};
 
 use super::Module;
 
-const TEMPLATES_DIR: &str = "templates/file";
-
 pub struct FileModule;
 
 impl FileModule {
-    fn templates(&self) -> Result<TemplateSet> {
-        TemplateSet::load(Path::new(TEMPLATES_DIR))
+    fn templates(&self, config: &Config) -> Result<TemplateSet> {
+        TemplateSet::load(&config.templates_dir_for("file"))
     }
 }
 
@@ -24,8 +22,8 @@ impl Module for FileModule {
         "file"
     }
 
-    fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
-        let templates = self.templates()?;
+    fn plan(&self, distro_id: &str, manifest: &Manifest, config: &Config) -> Result<Plan> {
+        let templates = self.templates(config)?;
         let distro = templates
             .distro(distro_id)
             .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
@@ -82,7 +80,9 @@ mod tests {
     #[test]
     fn empty_manifest_yields_empty_plan() {
         let module = FileModule;
-        let plan = module.plan("fedora", &manifest_with(vec![])).unwrap();
+        let plan = module
+            .plan("fedora", &manifest_with(vec![]), &Config::default())
+            .unwrap();
         assert!(plan.is_empty());
     }
 
@@ -96,7 +96,9 @@ mod tests {
             None,
             None,
         )]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(
@@ -116,7 +118,9 @@ mod tests {
             None,
             None,
         )]);
-        let plan = module.plan("debian", &manifest).unwrap();
+        let plan = module
+            .plan("debian", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(cmd(&plan.steps[0]).argv, vec!["mv", "/tmp/a", "/tmp/b"]);
@@ -132,7 +136,7 @@ mod tests {
             None,
             None,
         )]);
-        let plan = module.plan("arch", &manifest).unwrap();
+        let plan = module.plan("arch", &manifest, &Config::default()).unwrap();
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(
@@ -145,7 +149,9 @@ mod tests {
     fn mkdir_entry_has_no_source() {
         let module = FileModule;
         let manifest = manifest_with(vec![entry(FileOp::Mkdir, None, "/tmp/newdir", None, None)]);
-        let plan = module.plan("ubuntu", &manifest).unwrap();
+        let plan = module
+            .plan("ubuntu", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(cmd(&plan.steps[0]).argv, vec!["mkdir", "-p", "/tmp/newdir"]);
@@ -161,7 +167,9 @@ mod tests {
             Some("755"),
             None,
         )]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 2);
         assert_eq!(
@@ -181,7 +189,9 @@ mod tests {
             None,
             Some("root:root"),
         )]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 2);
         assert_eq!(
@@ -206,7 +216,9 @@ mod tests {
             ),
             entry(FileOp::Mkdir, None, "/tmp/dir", None, None),
         ]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 4);
         assert_eq!(cmd(&plan.steps[0]).argv, vec!["mkdir", "-p", "/tmp/dir"]);
@@ -238,7 +250,9 @@ mode = "755"
 "#,
         )
         .unwrap();
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 2);
         assert_eq!(
@@ -255,6 +269,10 @@ mode = "755"
     fn unsupported_distro_errors() {
         let module = FileModule;
         let manifest = manifest_with(vec![entry(FileOp::Copy, Some("/a"), "/b", None, None)]);
-        assert!(module.plan("opensuse", &manifest).is_err());
+        assert!(
+            module
+                .plan("opensuse", &manifest, &Config::default())
+                .is_err()
+        );
     }
 }

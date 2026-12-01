@@ -1,3 +1,4 @@
+mod config;
 mod directive;
 mod distro;
 mod manifest;
@@ -7,29 +8,30 @@ mod runner;
 mod template;
 
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
+use config::Config;
 use modules::registry;
 use plan::Plan;
 use runner::apply;
 use template::TemplateSet;
 
-const TEMPLATES_DIR: &str = "templates/packages";
-
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
+    let (config_path, args) = extract_config_arg(&args)?;
+    let config = Config::load(config_path.as_deref())?;
 
     match args.get(1).map(String::as_str) {
-        Some("detect") => detect(),
+        Some("detect") => detect(&config),
         Some("plan") | Some("apply") => {
             let (path, distro) = parse_target_args(&args[2..])?;
-            target(&args[1], &path, distro.as_deref())
+            target(&args[1], &path, distro.as_deref(), &config)
         }
         Some("check") => {
             let (path, distro) = parse_target_args(&args[2..])?;
-            check(&path, distro.as_deref())
+            check(&path, distro.as_deref(), &config)
         }
         Some("help") | None => {
             print_help();
@@ -37,6 +39,27 @@ fn main() -> Result<()> {
         }
         Some(other) => bail!("unknown command: {other}"),
     }
+}
+
+/// Extract the global `--config <path>` flag from the argument list and return
+/// the remaining arguments with it.
+fn extract_config_arg(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>)> {
+    let mut config = None;
+    let mut rest = Vec::with_capacity(args.len());
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--config" {
+            let value = iter
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("--config requires a value"))?;
+            config = Some(PathBuf::from(value));
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+
+    Ok((config, rest))
 }
 
 /// Parse the trailing arguments of `plan`/`apply`: a manifest path plus an
@@ -74,21 +97,23 @@ commands:
   check <manifest.isetup>     validate the manifest and its templates, run nothing
 
 options:
+  --config <path>             config file (default: $XDG_CONFIG_HOME/infinity-setup/config.toml,
+                              then /etc/infinity-setup/config.toml, then built-in defaults)
   --distro <id>               override the detected distro (plan/apply only)"
     );
 }
 
 /// Resolve the current distribution id using the module contract.
-fn current_distro() -> Result<String> {
-    let set = TemplateSet::load(Path::new(TEMPLATES_DIR))?;
+fn current_distro(config: &Config) -> Result<String> {
+    let set = TemplateSet::load(&config.templates_dir_for("packages"))?;
     let candidates = distro::detect_candidates();
     set.detect(&candidates)
         .map(|d| d.id.clone())
         .ok_or_else(|| anyhow::anyhow!("could not detect distribution; pass --distro <id>"))
 }
 
-fn detect() -> Result<()> {
-    let set = TemplateSet::load(Path::new(TEMPLATES_DIR))?;
+fn detect(config: &Config) -> Result<()> {
+    let set = TemplateSet::load(&config.templates_dir_for("packages"))?;
     let candidates = distro::detect_candidates();
 
     match set.detect(&candidates) {
@@ -100,16 +125,16 @@ fn detect() -> Result<()> {
     }
 }
 
-fn target(command: &str, path: &str, distro: Option<&str>) -> Result<()> {
+fn target(command: &str, path: &str, distro: Option<&str>, config: &Config) -> Result<()> {
     let manifest = manifest::load(Path::new(path))?;
     let distro_id = match distro {
         Some(id) => id.to_string(),
-        None => current_distro()?,
+        None => current_distro(config)?,
     };
 
     let mut steps = Vec::new();
     for module in registry::all_modules() {
-        let plan = module.plan(&distro_id, &manifest)?;
+        let plan = module.plan(&distro_id, &manifest, config)?;
         steps.extend(plan.steps);
     }
     let plan = Plan { steps };
@@ -131,16 +156,16 @@ fn target(command: &str, path: &str, distro: Option<&str>) -> Result<()> {
 /// Validate a manifest without executing anything: parse it, then run every
 /// module's plan in strict mode (template verbs error on unbound
 /// placeholders, missing @dest or empty bodies) and report per module.
-fn check(path: &str, distro: Option<&str>) -> Result<()> {
+fn check(path: &str, distro: Option<&str>, config: &Config) -> Result<()> {
     let manifest = manifest::load(Path::new(path))?;
     let distro_id = match distro {
         Some(id) => id.to_string(),
-        None => current_distro()?,
+        None => current_distro(config)?,
     };
 
     let mut failed = false;
     for module in registry::all_modules() {
-        match module.plan(&distro_id, &manifest) {
+        match module.plan(&distro_id, &manifest, config) {
             Ok(plan) => println!("{}: OK ({} step(s))", module.name(), plan.steps.len()),
             Err(e) => {
                 eprintln!("{}: ERROR: {e:#}", module.name());
@@ -168,10 +193,40 @@ mod tests {
         path
     }
 
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn extract_config_arg_pulls_flag_out() {
+        let (config, rest) = extract_config_arg(&args(&[
+            "infinity-setup",
+            "--config",
+            "/tmp/c.toml",
+            "plan",
+            "m.isetup",
+        ]))
+        .unwrap();
+        assert_eq!(config, Some(PathBuf::from("/tmp/c.toml")));
+        assert_eq!(rest, args(&["infinity-setup", "plan", "m.isetup"]));
+    }
+
+    #[test]
+    fn extract_config_arg_absent_by_default() {
+        let (config, rest) = extract_config_arg(&args(&["infinity-setup", "detect"])).unwrap();
+        assert_eq!(config, None);
+        assert_eq!(rest, args(&["infinity-setup", "detect"]));
+    }
+
+    #[test]
+    fn extract_config_arg_requires_value() {
+        assert!(extract_config_arg(&args(&["infinity-setup", "--config"])).is_err());
+    }
+
     #[test]
     fn check_ok_on_empty_manifest() {
         let path = temp_manifest("empty", "");
-        assert!(check(path.to_str().unwrap(), Some("fedora")).is_ok());
+        assert!(check(path.to_str().unwrap(), Some("fedora"), &Config::default()).is_ok());
     }
 
     #[test]
@@ -180,7 +235,7 @@ mod tests {
             "unpinned",
             "[[quadlet]]\nname = \"x\"\nimage = \"docker.io/x:v1\"\n",
         );
-        assert!(check(path.to_str().unwrap(), Some("fedora")).is_err());
+        assert!(check(path.to_str().unwrap(), Some("fedora"), &Config::default()).is_err());
     }
 
     #[test]
@@ -189,13 +244,13 @@ mod tests {
             "missing-tpl",
             "[[quadlet]]\nname = \"x\"\ntemplate = \"nope.unit\"\nimage = \"docker.io/x@sha256:a\"\n",
         );
-        assert!(check(path.to_str().unwrap(), Some("fedora")).is_err());
+        assert!(check(path.to_str().unwrap(), Some("fedora"), &Config::default()).is_err());
     }
 
     #[test]
     fn check_fails_on_invalid_toml() {
         let path = temp_manifest("bad-toml", "[packages");
-        assert!(check(path.to_str().unwrap(), Some("fedora")).is_err());
+        assert!(check(path.to_str().unwrap(), Some("fedora"), &Config::default()).is_err());
     }
 
     #[test]
@@ -204,6 +259,6 @@ mod tests {
             "valid",
             "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/app@sha256:abc\"\nsocket = [\"8080\"]\n",
         );
-        assert!(check(path.to_str().unwrap(), Some("fedora")).is_ok());
+        assert!(check(path.to_str().unwrap(), Some("fedora"), &Config::default()).is_ok());
     }
 }

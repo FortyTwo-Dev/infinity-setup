@@ -1,21 +1,19 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::config::Config;
 use crate::manifest::Manifest;
 use crate::plan::Plan;
 use crate::template::{TemplateSet, VerbValue};
 
 use super::Module;
 
-const TEMPLATES_DIR: &str = "templates/quadlet";
-
 pub struct QuadletModule;
 
 impl QuadletModule {
-    fn templates(&self) -> Result<TemplateSet> {
-        TemplateSet::load(Path::new(TEMPLATES_DIR))
+    fn templates(&self, config: &Config) -> Result<TemplateSet> {
+        TemplateSet::load(&config.templates_dir_for("quadlet"))
     }
 }
 
@@ -24,8 +22,8 @@ impl Module for QuadletModule {
         "quadlet"
     }
 
-    fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
-        let templates = self.templates()?;
+    fn plan(&self, distro_id: &str, manifest: &Manifest, config: &Config) -> Result<Plan> {
+        let templates = self.templates(config)?;
         let _distro = templates
             .distro(distro_id)
             .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
@@ -70,7 +68,9 @@ mod tests {
     #[test]
     fn empty_manifest_yields_empty_plan() {
         let module = QuadletModule;
-        let plan = module.plan("fedora", &manifest_with("")).unwrap();
+        let plan = module
+            .plan("fedora", &manifest_with(""), &Config::default())
+            .unwrap();
         assert!(plan.is_empty());
     }
 
@@ -86,7 +86,9 @@ image = "docker.io/traefik:v3.4@sha256:abc"
 socket = ["8080", "8443/tcp", "8443/udp"]
 "#,
         );
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
         let home = std::env::var("HOME").unwrap();
 
         assert_eq!(plan.steps.len(), 2);
@@ -127,7 +129,7 @@ image = "docker.io/app@sha256:def"
 publish = ["9090:9090"]
 "#,
         );
-        let plan = module.plan("arch", &manifest).unwrap();
+        let plan = module.plan("arch", &manifest, &Config::default()).unwrap();
 
         assert_eq!(plan.steps.len(), 1);
         let container = write(&plan.steps[0]);
@@ -153,7 +155,9 @@ image = "docker.io/b@sha256:2"
 socket = ["8080"]
 "#,
         );
-        let plan = module.plan("debian", &manifest).unwrap();
+        let plan = module
+            .plan("debian", &manifest, &Config::default())
+            .unwrap();
         assert_eq!(plan.steps.len(), 3);
         assert!(write(&plan.steps[0]).dest.ends_with("a.container"));
         assert!(write(&plan.steps[1]).dest.ends_with("b.socket"));
@@ -171,7 +175,9 @@ template = "does-not-exist.unit"
 image = "docker.io/app@sha256:def"
 "#,
         );
-        let err = module.plan("fedora", &manifest).unwrap_err();
+        let err = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap_err();
         assert!(
             err.to_string().contains("does-not-exist.unit"),
             "got: {err}"
@@ -191,7 +197,9 @@ name = "app"
 image = "{variable.registry}/app@sha256:abc"
 "#,
         );
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
         assert_eq!(plan.steps.len(), 1);
         assert!(
             write(&plan.steps[0])
@@ -205,6 +213,10 @@ image = "{variable.registry}/app@sha256:abc"
         let module = QuadletModule;
         let manifest =
             manifest_with("[[quadlet]]\nname = \"app\"\nimage = \"docker.io/app@sha256:a\"\n");
-        assert!(module.plan("opensuse", &manifest).is_err());
+        assert!(
+            module
+                .plan("opensuse", &manifest, &Config::default())
+                .is_err()
+        );
     }
 }

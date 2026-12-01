@@ -7,11 +7,14 @@ pub mod registry;
 
 use anyhow::Result;
 
+use crate::config::Config;
 use crate::manifest::Manifest;
 use crate::plan::Plan;
 
 pub trait Module {
     /// The module name, as declared in its contract (`name = "..."`).
     fn name(&self) -> &str;
-    fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan>;
+    /// Build the plan for one distribution. `config` carries the CLI config
+    /// (ADR-0006): templates load from `config.templates_dir_for(<module>)`.
+    fn plan(&self, distro_id: &str, manifest: &Manifest, config: &Config) -> Result<Plan>;
 }
