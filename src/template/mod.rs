@@ -243,19 +243,25 @@ fn load_verbs(dir: &Path, name: &str) -> Result<BTreeMap<String, Verb>> {
 }
 
 /// Substitute each `{key}` placeholder in `command` with the matching value of
-/// `subs`. Returns `None` when a placeholder has no matching key (the step is
-/// then skipped).
+/// `subs`, wherever it appears inside a word (whole-word `{packages}` as well as
+/// inline `--add-forward-port=port={port}:proto={proto}`). Returns `None` when
+/// a placeholder has no matching key (the step is then skipped).
 fn substitute(command: &str, subs: &BTreeMap<String, String>) -> Option<String> {
     let mut out = String::with_capacity(command.len());
-    for word in command.split_whitespace() {
-        if word.starts_with('{') && word.ends_with('}') {
-            out.push_str(subs.get(&word[1..word.len() - 1])?);
-        } else {
-            out.push_str(word);
-        }
-        out.push(' ');
+    let mut rest = command;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let Some(close) = rest[start..].find('}') else {
+            // Unclosed `{`: keep the rest of the command literally.
+            out.push_str(&rest[start..]);
+            return Some(out);
+        };
+        let key = &rest[start + 1..start + close];
+        out.push_str(subs.get(key)?);
+        rest = &rest[start + close + 1..];
     }
-    Some(out.trim_end().to_string())
+    out.push_str(rest);
+    Some(out)
 }
 
 #[cfg(test)]
@@ -394,6 +400,34 @@ mod tests {
         assert_eq!(
             substitute("curl -fSL -o {dest} {url}", &item),
             Some("curl -fSL -o /tmp/f https://example.com/f".to_string())
+        );
+    }
+
+    #[test]
+    fn substitute_expands_inline_placeholders_inside_a_word() {
+        let mut item = BTreeMap::new();
+        item.insert("port".to_string(), "443".to_string());
+        item.insert("proto".to_string(), "tcp".to_string());
+        item.insert("to_port".to_string(), "8443".to_string());
+        assert_eq!(
+            substitute(
+                "firewall-cmd --permanent --add-forward-port=port={port}:proto={proto}:toport={to_port}",
+                &item
+            ),
+            Some(
+                "firewall-cmd --permanent --add-forward-port=port=443:proto=tcp:toport=8443"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn substitute_keeps_unclosed_brace_literally() {
+        let mut subs = BTreeMap::new();
+        subs.insert("a".to_string(), "1".to_string());
+        assert_eq!(
+            substitute("echo {a} {oops", &subs),
+            Some("echo 1 {oops".to_string())
         );
     }
 

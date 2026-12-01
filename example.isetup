@@ -32,6 +32,22 @@ source = "{download.rustup.dest}"
 dest = "{variable.apps_dir}/rustup.sh"
 mode = "755"
 
+# systemd units to reload/start/restart after the files above are in place.
+# Rootless (user_mode = true, default) drives `systemctl --user`; rootful
+# drives the system manager under sudo.
+# [systemd]
+# reload = true
+# start = ["traefik.socket"]
+# restart = []
+
+# Permanent firewalld forward ports, plus a reload to apply them.
+# [[firewalld.forward]]
+# port = 443
+# proto = "tcp"   # or "udp"
+# to_port = 8443
+# [firewalld]
+# reload = true
+
 [packages]
 # Refresh the package index / check for updates.
 update = true

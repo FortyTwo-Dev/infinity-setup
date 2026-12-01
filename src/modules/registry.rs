@@ -2,8 +2,10 @@ use crate::modules::Module;
 use crate::modules::download::DownloadModule;
 use crate::modules::extract::ExtractModule;
 use crate::modules::file::FileModule;
+use crate::modules::firewalld::FirewalldModule;
 use crate::modules::packages::PackagesModule;
 use crate::modules::quadlet::QuadletModule;
+use crate::modules::systemd::SystemdModule;
 
 /// Return every registered module, in execution order.
 pub fn all_modules() -> Vec<Box<dyn Module>> {
@@ -13,5 +15,7 @@ pub fn all_modules() -> Vec<Box<dyn Module>> {
         Box::new(ExtractModule),
         Box::new(FileModule),
         Box::new(QuadletModule),
+        Box::new(SystemdModule),
+        Box::new(FirewalldModule),
     ]
 }

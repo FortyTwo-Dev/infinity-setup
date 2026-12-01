@@ -1,0 +1,32 @@
+name = "firewalld"
+order = ["forward", "reload"]
+
+[[distros]]
+id = "fedora"
+manager = "firewalld"
+template = "firewalld.sh"
+detect = ["fedora"]
+
+[[distros]]
+id = "debian"
+manager = "firewalld"
+template = "firewalld.sh"
+detect = ["debian"]
+
+[[distros]]
+id = "ubuntu"
+manager = "firewalld"
+template = "firewalld.sh"
+detect = ["ubuntu"]
+
+[[distros]]
+id = "arch"
+manager = "firewalld"
+template = "firewalld.sh"
+detect = ["arch"]
+
+[verbs.forward]
+kind = "list"
+
+[verbs.reload]
+kind = "flag"

@@ -62,6 +62,8 @@ mod tests {
             extracts: Vec::new(),
             files: Vec::new(),
             quadlets: Vec::new(),
+            systemd: Default::default(),
+            firewalld: Default::default(),
             refs: Default::default(),
         }
     }
@@ -102,6 +104,8 @@ mod tests {
             extracts: Vec::new(),
             files: Vec::new(),
             quadlets: Vec::new(),
+            systemd: Default::default(),
+            firewalld: Default::default(),
             refs: Default::default(),
         };
         let plan = module.plan("arch", &manifest, &Config::default()).unwrap();
