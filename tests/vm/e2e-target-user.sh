@@ -86,6 +86,17 @@ trap cleanup EXIT
 mkdir -p "$WORK" "$HOME/templates/quadlet"
 cd "$HOME"
 
+# The quadlet generator ships with podman; minimal cloud images (Debian) do not
+# provide it, and the socket unit needs the generated service to exist.
+if ! command -v podman >/dev/null 2>&1; then
+  if command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y podman >/dev/null
+  else
+    sudo apt-get update -qq
+    sudo apt-get install -y podman >/dev/null
+  fi
+fi
+
 echo "--- root phase: create the target account ---"
 cat > "$USERS_MANIFEST" <<EOF
 [[users.user-system]]
