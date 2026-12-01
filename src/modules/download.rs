@@ -1,21 +1,19 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use anyhow::{Result, anyhow};
 
+use crate::config::Config;
 use crate::manifest::Manifest;
 use crate::plan::Plan;
 use crate::template::{TemplateSet, VerbValue};
 
 use super::Module;
 
-const TEMPLATES_DIR: &str = "templates/download";
-
 pub struct DownloadModule;
 
 impl DownloadModule {
-    fn templates(&self) -> Result<TemplateSet> {
-        TemplateSet::load(Path::new(TEMPLATES_DIR))
+    fn templates(&self, config: &Config) -> Result<TemplateSet> {
+        TemplateSet::load(&config.templates_dir_for("download"))
     }
 }
 
@@ -24,8 +22,8 @@ impl Module for DownloadModule {
         "download"
     }
 
-    fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
-        let templates = self.templates()?;
+    fn plan(&self, distro_id: &str, manifest: &Manifest, config: &Config) -> Result<Plan> {
+        let templates = self.templates(config)?;
         let distro = templates
             .distro(distro_id)
             .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
@@ -81,7 +79,9 @@ mod tests {
     fn empty_manifest_yields_empty_plan() {
         let module = DownloadModule;
         let manifest = manifest_with(vec![]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
         assert!(plan.is_empty());
     }
 
@@ -93,7 +93,9 @@ mod tests {
             "/tmp/f",
             Some("abc123"),
         )]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 2);
         assert_eq!(
@@ -110,7 +112,9 @@ mod tests {
     fn verify_is_skipped_without_sha256() {
         let module = DownloadModule;
         let manifest = manifest_with(vec![entry("https://x", "/tmp/x", None)]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(cmd(&plan.steps[0]).argv[0], "curl");
@@ -123,7 +127,7 @@ mod tests {
             entry("https://a", "/tmp/a", Some("aaa")),
             entry("https://b", "/tmp/b", None),
         ]);
-        let plan = module.plan("arch", &manifest).unwrap();
+        let plan = module.plan("arch", &manifest, &Config::default()).unwrap();
 
         // contract order is [fetch, verify]: all fetches first, then verifies
         assert_eq!(plan.steps.len(), 3);
@@ -136,6 +140,10 @@ mod tests {
     fn unsupported_distro_errors() {
         let module = DownloadModule;
         let manifest = manifest_with(vec![entry("https://x", "/tmp/x", None)]);
-        assert!(module.plan("opensuse", &manifest).is_err());
+        assert!(
+            module
+                .plan("opensuse", &manifest, &Config::default())
+                .is_err()
+        );
     }
 }

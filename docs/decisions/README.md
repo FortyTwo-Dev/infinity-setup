@@ -9,3 +9,5 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0002](./ADR-0002-architecture-modules.md) | Module architecture and script execution | Deprecated (superseded by ADR-0004) |
 | [ADR-0003](./ADR-0003-format-isetup-toml.md) | Declarative `.isetup` manifest (TOML) | Accepted |
 | [ADR-0004](./ADR-0004-template-translation.md) | Template-driven command translation (approach B) | Accepted |
+| [ADR-0005](./ADR-0005-quadlet-template-verbs.md) | Quadlet units generated from template verbs | Proposed |
+| [ADR-0006](./ADR-0006-cli-config-file.md) | CLI configuration file | Proposed |

@@ -86,14 +86,49 @@ pub struct QuadletEntry {
     pub env_file: Vec<String>,
 }
 
+/// Target directories of the quadlet module, per mode (ADR-0006): rootless
+/// writes the units under the user's home, rootful under `/etc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuadletDirs {
+    pub home: String,
+    /// systemd unit dir: `{home}/.config/systemd/user` or `/etc/systemd/system`.
+    pub systemd_dir: String,
+    /// quadlet dir: `{home}/.config/containers/systemd` or `/etc/containers/systemd`.
+    pub quadlet_dir: String,
+}
+
+impl QuadletDirs {
+    /// Rootless mode (`user_mode = true`).
+    pub fn user(home: &str) -> Self {
+        QuadletDirs {
+            home: home.to_string(),
+            systemd_dir: format!("{home}/.config/systemd/user"),
+            quadlet_dir: format!("{home}/.config/containers/systemd"),
+        }
+    }
+
+    /// Rootful mode (`user_mode = false`): system dirs; `home` stays the
+    /// invoking user's home for templates that reference it (e.g. volumes).
+    pub fn system(home: &str) -> Self {
+        QuadletDirs {
+            home: home.to_string(),
+            systemd_dir: "/etc/systemd/system".to_string(),
+            quadlet_dir: "/etc/containers/systemd".to_string(),
+        }
+    }
+}
+
 impl QuadletEntry {
     /// The template item for this entry: the `{placeholders}` available to the
     /// `.unit` template, with list fields pre-rendered as text blocks so the
-    /// template stays loop-free. `home` is the invoking user's home directory.
-    pub fn item(&self, home: &str) -> BTreeMap<String, String> {
+    /// template stays loop-free. `dirs` carries the target directories of the
+    /// current mode (`systemd_dir`, `quadlet_dir`, `home`).
+    pub fn item(&self, dirs: &QuadletDirs) -> BTreeMap<String, String> {
         let mut item = BTreeMap::new();
         item.insert("name".to_string(), self.name.clone());
-        item.insert("home".to_string(), home.to_string());
+        item.insert("home".to_string(), dirs.home.clone());
+        item.insert("systemd_dir".to_string(), dirs.systemd_dir.clone());
+        item.insert("quadlet_dir".to_string(), dirs.quadlet_dir.clone());
         item.insert("image".to_string(), self.image.clone());
         item.insert("container_name".to_string(), self.name.clone());
         item.insert(
@@ -1159,9 +1194,11 @@ env_file = ["/etc/traefik.env"]
 "#,
         )
         .unwrap();
-        let item = manifest.quadlets[0].item("/home/test");
+        let item = manifest.quadlets[0].item(&QuadletDirs::user("/home/test"));
         assert_eq!(item["name"], "traefik");
         assert_eq!(item["home"], "/home/test");
+        assert_eq!(item["systemd_dir"], "/home/test/.config/systemd/user");
+        assert_eq!(item["quadlet_dir"], "/home/test/.config/containers/systemd");
         assert_eq!(item["container_name"], "traefik");
         assert_eq!(item["image"], "docker.io/traefik:v3.4@sha256:abc");
         assert_eq!(
@@ -1177,8 +1214,20 @@ env_file = ["/etc/traefik.env"]
     fn quadlet_item_empty_lists_render_empty_blocks() {
         let manifest =
             parse("[[quadlet]]\nname = \"app\"\nimage = \"docker.io/app@sha256:abc\"\n").unwrap();
-        let item = manifest.quadlets[0].item("/home/test");
+        let item = manifest.quadlets[0].item(&QuadletDirs::user("/home/test"));
         assert_eq!(item["listen_lines"], "");
         assert_eq!(item["publish_lines"], "");
+    }
+
+    #[test]
+    fn quadlet_dirs_system_mode_targets_etc() {
+        let dirs = QuadletDirs::system("/root");
+        assert_eq!(dirs.home, "/root");
+        assert_eq!(dirs.systemd_dir, "/etc/systemd/system");
+        assert_eq!(dirs.quadlet_dir, "/etc/containers/systemd");
+
+        let user = QuadletDirs::user("/home/u");
+        assert_eq!(user.systemd_dir, "/home/u/.config/systemd/user");
+        assert_eq!(user.quadlet_dir, "/home/u/.config/containers/systemd");
     }
 }

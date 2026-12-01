@@ -1,20 +1,17 @@
-use std::path::Path;
-
 use anyhow::{Result, anyhow};
 
+use crate::config::Config;
 use crate::manifest::Manifest;
 use crate::plan::Plan;
 use crate::template::TemplateSet;
 
 use super::Module;
 
-const TEMPLATES_DIR: &str = "templates/packages";
-
 pub struct PackagesModule;
 
 impl PackagesModule {
-    fn templates(&self) -> Result<TemplateSet> {
-        TemplateSet::load(Path::new(TEMPLATES_DIR))
+    fn templates(&self, config: &Config) -> Result<TemplateSet> {
+        TemplateSet::load(&config.templates_dir_for("packages"))
     }
 }
 
@@ -23,8 +20,8 @@ impl Module for PackagesModule {
         "packages"
     }
 
-    fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
-        let templates = self.templates()?;
+    fn plan(&self, distro_id: &str, manifest: &Manifest, config: &Config) -> Result<Plan> {
+        let templates = self.templates(config)?;
         let distro = templates
             .distro(distro_id)
             .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
@@ -73,7 +70,9 @@ mod tests {
     fn plan_builds_steps_via_template() {
         let module = PackagesModule;
         let manifest = manifest_with(spec(true, &["git", "curl"]));
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 2);
         assert_eq!(cmd(&plan.steps[0]).argv, vec!["dnf", "check-update"]);
@@ -105,7 +104,7 @@ mod tests {
             quadlets: Vec::new(),
             refs: Default::default(),
         };
-        let plan = module.plan("arch", &manifest).unwrap();
+        let plan = module.plan("arch", &manifest, &Config::default()).unwrap();
         assert!(plan.is_empty());
     }
 
@@ -113,7 +112,7 @@ mod tests {
     fn pacman_install_uses_noconfirm() {
         let module = PackagesModule;
         let manifest = manifest_with(spec(false, &["git"]));
-        let plan = module.plan("arch", &manifest).unwrap();
+        let plan = module.plan("arch", &manifest, &Config::default()).unwrap();
         assert_eq!(
             cmd(&plan.steps[0]).argv,
             vec!["pacman", "-S", "--noconfirm", "git"]
@@ -124,6 +123,56 @@ mod tests {
     fn unsupported_distro_errors() {
         let module = PackagesModule;
         let manifest = manifest_with(spec(false, &["git"]));
-        assert!(module.plan("opensuse", &manifest).is_err());
+        assert!(
+            module
+                .plan("opensuse", &manifest, &Config::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn templates_dir_override_loads_custom_tree() {
+        let dir = std::env::temp_dir().join(format!("isetup-tpl-override-{}", std::process::id()));
+        let pkg = dir.join("packages");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("contract.toml"),
+            "name = \"packages\"\norder = [\"install\"]\n\n\
+             [[distros]]\nid = \"fedora\"\nmanager = \"dnf\"\ntemplate = \"custom.sh\"\ndetect = [\"fedora\"]\n\n\
+             [verbs.install]\nkind = \"list\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("custom.sh"),
+            "# @verb: install\n# @description: Install packages\n# @requires: sudo\ndnf install -y --allowerasing {packages}\n",
+        )
+        .unwrap();
+
+        let config = Config {
+            templates_dir: dir,
+            ..Config::default()
+        };
+        let module = PackagesModule;
+        let manifest = manifest_with(spec(false, &["git"]));
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["dnf", "install", "-y", "--allowerasing", "git"]
+        );
+        assert!(cmd(&plan.steps[0]).sudo);
+    }
+
+    #[test]
+    fn templates_dir_pointing_nowhere_errors() {
+        let config = Config {
+            templates_dir: std::env::temp_dir()
+                .join(format!("isetup-no-such-dir-{}", std::process::id())),
+            ..Config::default()
+        };
+        let module = PackagesModule;
+        let manifest = manifest_with(spec(false, &["git"]));
+        assert!(module.plan("fedora", &manifest, &config).is_err());
     }
 }

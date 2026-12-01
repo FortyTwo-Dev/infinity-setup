@@ -1,21 +1,19 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use anyhow::{Result, anyhow};
 
+use crate::config::Config;
 use crate::manifest::Manifest;
 use crate::plan::Plan;
 use crate::template::{TemplateSet, VerbValue};
 
 use super::Module;
 
-const TEMPLATES_DIR: &str = "templates/extract";
-
 pub struct ExtractModule;
 
 impl ExtractModule {
-    fn templates(&self) -> Result<TemplateSet> {
-        TemplateSet::load(Path::new(TEMPLATES_DIR))
+    fn templates(&self, config: &Config) -> Result<TemplateSet> {
+        TemplateSet::load(&config.templates_dir_for("extract"))
     }
 }
 
@@ -24,8 +22,8 @@ impl Module for ExtractModule {
         "extract"
     }
 
-    fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
-        let templates = self.templates()?;
+    fn plan(&self, distro_id: &str, manifest: &Manifest, config: &Config) -> Result<Plan> {
+        let templates = self.templates(config)?;
         let distro = templates
             .distro(distro_id)
             .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
@@ -74,7 +72,9 @@ mod tests {
     #[test]
     fn empty_manifest_yields_empty_plan() {
         let module = ExtractModule;
-        let plan = module.plan("fedora", &manifest_with(vec![])).unwrap();
+        let plan = module
+            .plan("fedora", &manifest_with(vec![]), &Config::default())
+            .unwrap();
         assert!(plan.is_empty());
     }
 
@@ -82,7 +82,9 @@ mod tests {
     fn tar_entry_autodetected_from_extension() {
         let module = ExtractModule;
         let manifest = manifest_with(vec![entry("/tmp/a.tar.gz", "/tmp/out", None)]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(
@@ -105,7 +107,7 @@ mod tests {
     fn zip_entry_uses_unzip() {
         let module = ExtractModule;
         let manifest = manifest_with(vec![entry("/tmp/a.zip", "/tmp/out", None)]);
-        let plan = module.plan("arch", &manifest).unwrap();
+        let plan = module.plan("arch", &manifest, &Config::default()).unwrap();
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(
@@ -128,7 +130,9 @@ mod tests {
     fn explicit_format_overrides_extension() {
         let module = ExtractModule;
         let manifest = manifest_with(vec![entry("/tmp/a.bin", "/tmp/out", Some("zip"))]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
         assert!(cmd(&plan.steps[0]).argv.contains(&"unzip".to_string()));
     }
 
@@ -136,7 +140,11 @@ mod tests {
     fn unknown_extension_errors() {
         let module = ExtractModule;
         let manifest = manifest_with(vec![entry("/tmp/a.rar", "/tmp/out", None)]);
-        assert!(module.plan("fedora", &manifest).is_err());
+        assert!(
+            module
+                .plan("fedora", &manifest, &Config::default())
+                .is_err()
+        );
     }
 
     #[test]
@@ -146,7 +154,9 @@ mod tests {
             entry("/tmp/a.tar.gz", "/tmp/a-out", None),
             entry("/tmp/b.zip", "/tmp/b-out", None),
         ]);
-        let plan = module.plan("fedora", &manifest).unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
         assert_eq!(plan.steps.len(), 2);
     }
 
@@ -154,6 +164,10 @@ mod tests {
     fn unsupported_distro_errors() {
         let module = ExtractModule;
         let manifest = manifest_with(vec![entry("/tmp/a.tar", "/tmp/out", None)]);
-        assert!(module.plan("opensuse", &manifest).is_err());
+        assert!(
+            module
+                .plan("opensuse", &manifest, &Config::default())
+                .is_err()
+        );
     }
 }
