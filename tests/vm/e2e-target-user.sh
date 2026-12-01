@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# e2e-target-user.sh — end-to-end test of the `target_user` feature, executed
+# INSIDE the VM (not on the host). Creates a dedicated system account with a
+# pinned uid, its home, subordinate IDs and lingering; then applies a quadlet
+# + systemd manifest with `target_user = "<TARGET>"` and asserts that the
+# units land in the target's home, owned by it, that the socket is active in
+# the target's user manager and that it listens on 18081. A negative case runs
+# the same apply without root and expects a `target_user`/`root` error.
+#
+# Must run as the cloud user (the negative case depends on being unprivileged);
+# privilege is taken only through passwordless sudo.
+#
+# Expects: ~/infinity-setup (binary) and ~/templates/ already copied by
+# `vm-test.sh up`.
+
+set -euo pipefail
+
+if [[ "$EUID" -eq 0 ]]; then
+  echo "run this script as the cloud user, not as root" >&2
+  exit 1
+fi
+
+WORK=/tmp/isetup-e2e-target-user
+BIN="$HOME/infinity-setup"
+
+# Names that cannot collide with distribution accounts or shipped units.
+TARGET=isetuptarget
+TARGET_UID=4711
+TARGET_HOME="/home/$TARGET"
+APP=isetuptargetapp
+PORT=18081
+TEMPLATE="$APP.unit"
+
+CONF="$WORK/target-user.toml"
+USERS_MANIFEST="$WORK/users.isetup"
+APPS_MANIFEST="$WORK/apps.isetup"
+TEMPLATE_PATH="$HOME/templates/quadlet/$TEMPLATE"
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+# Idempotent teardown: stop the unit in the target's manager, drop lingering
+# and the sessions, delete the account, its private group, its subordinate ID
+# ranges and anything left of its home, then the fixtures.
+cleanup() {
+  set +e
+  local uid
+  uid="$(id -u "$TARGET" 2>/dev/null)"
+  if [[ -n "$uid" ]]; then
+    sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
+      systemctl --user stop "$APP.socket" >/dev/null 2>&1
+    sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
+      systemctl --user disable "$APP.socket" >/dev/null 2>&1
+    sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
+      systemctl --user daemon-reload >/dev/null 2>&1
+    sudo loginctl disable-linger "$TARGET" >/dev/null 2>&1
+    sudo loginctl terminate-user "$TARGET" >/dev/null 2>&1
+    sudo pkill -u "$TARGET" >/dev/null 2>&1
+    sleep 1
+  fi
+  if getent passwd "$TARGET" >/dev/null 2>&1; then
+    sudo userdel -r "$TARGET" >/dev/null 2>&1
+  fi
+  if getent group "$TARGET" >/dev/null 2>&1; then
+    sudo groupdel "$TARGET" >/dev/null 2>&1
+  fi
+  if [[ -e /etc/subuid || -e /etc/subgid ]]; then
+    sudo sed -i "/^${TARGET}:/d" /etc/subuid /etc/subgid >/dev/null 2>&1
+  fi
+  # userdel -r may leave the home behind (busy mount, partial removal).
+  if [[ -d "$TARGET_HOME" ]]; then
+    case "$TARGET_HOME" in
+      "/home/$TARGET") sudo rm -rf "$TARGET_HOME" ;;
+    esac
+  fi
+  rm -f "$TEMPLATE_PATH"
+  rm -rf "$WORK"
+  return 0
+}
+
+cleanup
+trap cleanup EXIT
+
+mkdir -p "$WORK" "$HOME/templates/quadlet"
+cd "$HOME"
+
+echo "--- root phase: create the target account ---"
+cat > "$USERS_MANIFEST" <<EOF
+[[users.user-system]]
+name = "$TARGET"
+
+[[users.user-uid]]
+name = "$TARGET"
+uid = $TARGET_UID
+
+[[users.user-chown]]
+name = "$TARGET"
+home = "$TARGET_HOME"
+
+[[users.user-subuid]]
+name = "$TARGET"
+
+[[users.user-subgid]]
+name = "$TARGET"
+
+[[users.user-linger]]
+name = "$TARGET"
+EOF
+
+sudo "$BIN" apply "$USERS_MANIFEST"
+
+# The account exists with the pinned uid and the expected home, owns it, has
+# subordinate ranges and lingering.
+getent passwd "$TARGET" >/dev/null || fail "account $TARGET does not exist"
+actual_home="$(getent passwd "$TARGET" | cut -d: -f6)"
+[[ "$actual_home" == "$TARGET_HOME" ]] ||
+  fail "home is $actual_home, expected $TARGET_HOME"
+[[ "$(id -u "$TARGET")" == "$TARGET_UID" ]] ||
+  fail "uid is $(id -u "$TARGET"), expected $TARGET_UID"
+[[ "$(stat -c %U "$TARGET_HOME")" == "$TARGET" ]] ||
+  fail "$TARGET_HOME is owned by $(stat -c %U "$TARGET_HOME"), expected $TARGET"
+grep -q "^${TARGET}:" /etc/subuid || fail "no subordinate UID range for $TARGET"
+grep -q "^${TARGET}:" /etc/subgid || fail "no subordinate GID range for $TARGET"
+[[ "$(loginctl show-user "$TARGET" -p Linger)" == "Linger=yes" ]] ||
+  fail "lingering is not enabled for $TARGET"
+
+echo "--- feature config: target_user = $TARGET ---"
+cat > "$CONF" <<EOF
+target_user = "$TARGET"
+EOF
+
+# The user-side quadlet template: one socket unit and one container unit, both
+# rendered under the target's home by the quadlet module.
+cat > "$TEMPLATE_PATH" <<'EOF'
+# @verb: socket
+# @dest: @{systemd_dir}/@{name}.socket
+# @description: @{name} socket unit
+[Unit]
+Description=@{name} socket activation
+[Socket]
+@{listen_lines}
+[Install]
+WantedBy=sockets.target
+
+# @verb: container
+# @dest: @{quadlet_dir}/@{name}.container
+# @description: @{name} container unit
+[Unit]
+Description=@{name}
+[Container]
+Image=@{image}
+ContainerName=@{name}
+NoNewPrivileges=true
+DropCapability=ALL
+[Service]
+Restart=always
+[Install]
+WantedBy=default.target
+EOF
+
+cat > "$APPS_MANIFEST" <<EOF
+[[quadlet]]
+name = "$APP"
+template = "$TEMPLATE"
+image = "docker.io/library/alpine@sha256:0123456789abcdef"
+socket = ["$PORT"]
+
+[systemd]
+reload = true
+start = ["$APP.socket"]
+EOF
+
+# check and plan must work without root.
+echo "--- check (unprivileged) ---"
+"$BIN" --config "$CONF" check "$APPS_MANIFEST"
+echo "--- plan (unprivileged) ---"
+"$BIN" --config "$CONF" plan "$APPS_MANIFEST"
+
+echo "--- apply as root ---"
+sudo "$BIN" --config "$CONF" apply "$APPS_MANIFEST"
+
+SOCK="$TARGET_HOME/.config/systemd/user/$APP.socket"
+CONT="$TARGET_HOME/.config/containers/systemd/$APP.container"
+
+test -f "$SOCK" || fail "$SOCK was not written"
+test -f "$CONT" || fail "$CONT was not written"
+[[ "$(stat -c %U "$SOCK")" == "$TARGET" ]] ||
+  fail "$SOCK is owned by $(stat -c %U "$SOCK"), expected $TARGET"
+[[ "$(stat -c %U "$CONT")" == "$TARGET" ]] ||
+  fail "$CONT is owned by $(stat -c %U "$CONT"), expected $TARGET"
+
+state="$(sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$TARGET_UID" \
+  systemctl --user is-active "$APP.socket")"
+[[ "$state" == "active" ]] ||
+  fail "$APP.socket is '$state' in $TARGET's manager, expected active"
+
+ss -ltnH | awk '{print $4}' | grep -qE ":${PORT}$" ||
+  fail "nothing listens on $PORT in $TARGET's manager"
+
+# Negative: the same apply without root must refuse before doing anything,
+# naming both `target_user` and root.
+echo "--- negative: apply without root ---"
+set +e
+out="$("$BIN" --config "$CONF" apply "$APPS_MANIFEST" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -ne 0 ]] || fail "unprivileged apply with target_user succeeded"
+grep -q 'target_user' <<<"$out" ||
+  fail "error does not mention target_user: $out"
+grep -qi 'root' <<<"$out" ||
+  fail "error does not mention root: $out"
+
+cleanup
+trap - EXIT
+echo "E2E_TARGET_USER_OK"
