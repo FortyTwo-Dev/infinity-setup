@@ -45,7 +45,7 @@ usermod -d @{home} -m @{name}
 # @verb: user-chown
 # @description: Make the login own its home after a uid change
 # @requires: sudo
-chown -R @{name}: @{home}
+chown -Rh @{name}: @{home}
 
 # @verb: user-shell
 # @description: Set a login shell
