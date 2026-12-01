@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # @module: file
 
+# @verb: write
+# @dest: @{dest}
+# @description: Write file content
+@{content}
+
 # @verb: mkdir
 # @description: Create directory
 mkdir -p @{dest}
