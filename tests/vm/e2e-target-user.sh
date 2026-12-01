@@ -80,7 +80,7 @@ cleanup() {
   return 0
 }
 
-cleanup
+( cleanup )
 trap cleanup EXIT
 
 mkdir -p "$WORK" "$HOME/templates/quadlet"
@@ -156,8 +156,6 @@ NoNewPrivileges=true
 DropCapability=ALL
 [Service]
 Restart=always
-[Install]
-WantedBy=default.target
 EOF
 
 cat > "$APPS_MANIFEST" <<EOF
@@ -184,12 +182,12 @@ sudo "$BIN" --config "$CONF" apply "$APPS_MANIFEST"
 SOCK="$TARGET_HOME/.config/systemd/user/$APP.socket"
 CONT="$TARGET_HOME/.config/containers/systemd/$APP.container"
 
-test -f "$SOCK" || fail "$SOCK was not written"
-test -f "$CONT" || fail "$CONT was not written"
-[[ "$(stat -c %U "$SOCK")" == "$TARGET" ]] ||
-  fail "$SOCK is owned by $(stat -c %U "$SOCK"), expected $TARGET"
-[[ "$(stat -c %U "$CONT")" == "$TARGET" ]] ||
-  fail "$CONT is owned by $(stat -c %U "$CONT"), expected $TARGET"
+sudo test -f "$SOCK" || fail "$SOCK was not written"
+sudo test -f "$CONT" || fail "$CONT was not written"
+[[ "$(sudo stat -c %U "$SOCK")" == "$TARGET" ]] ||
+  fail "$SOCK is owned by $(sudo stat -c %U "$SOCK"), expected $TARGET"
+[[ "$(sudo stat -c %U "$CONT")" == "$TARGET" ]] ||
+  fail "$CONT is owned by $(sudo stat -c %U "$CONT"), expected $TARGET"
 
 state="$(sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$TARGET_UID" \
   systemctl --user is-active "$APP.socket")"
