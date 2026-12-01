@@ -1,7 +1,10 @@
 # ADR-0003 : Declarative `.isetup` manifest (TOML)
 
-- **Status** : `accepted`
+- **Status** : `deprecated`
 - **Date** : 2026-09-24
+
+> Superseded by ADR-0008 for the placeholder syntax: references are now
+> written `@{name}` (e.g. `@{variable.<key>}`), not `{name}`.
 
 ## Validation
 

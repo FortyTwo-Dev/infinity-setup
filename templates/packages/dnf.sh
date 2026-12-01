@@ -15,12 +15,12 @@ dnf upgrade -y
 # @verb: install
 # @description: Install packages
 # @requires: sudo
-dnf install -y {packages}
+dnf install -y @{packages}
 
 # @verb: remove
 # @description: Remove packages
 # @requires: sudo
-dnf remove -y {packages}
+dnf remove -y @{packages}
 
 # @verb: autoremove
 # @description: Remove unused dependencies

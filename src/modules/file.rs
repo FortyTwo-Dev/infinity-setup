@@ -71,6 +71,7 @@ mod tests {
         FileEntry {
             source: source.map(str::to_string),
             dest: dest.to_string(),
+            content: None,
             op,
             mode: mode.map(str::to_string),
             owner: owner.map(str::to_string),
@@ -241,11 +242,11 @@ tmp = "/tmp/dl"
 [[download]]
 name = "app"
 url = "https://x/app.bin"
-dest = "{variable.tmp}/app.bin"
+dest = "@{variable.tmp}/app.bin"
 
 [[file]]
-source = "{download.app.dest}"
-dest = "{variable.tmp}/app-copy.bin"
+source = "@{download.app.dest}"
+dest = "@{variable.tmp}/app-copy.bin"
 mode = "755"
 "#,
         )
@@ -274,5 +275,105 @@ mode = "755"
                 .plan("opensuse", &manifest, &Config::default())
                 .is_err()
         );
+    }
+
+    fn write(step: &crate::plan::PlanStep) -> &crate::plan::WriteStep {
+        step.as_write().expect("expected a write step")
+    }
+
+    #[test]
+    fn content_entry_yields_write_step_with_resolved_fields() {
+        let module = FileModule;
+        let manifest = crate::manifest::parse(
+            r#"
+[variable]
+dir = "/etc/myapp"
+
+[[file]]
+dest = "@{variable.dir}/config.json"
+content = "{\"name\": \"myapp\", \"dir\": \"@{variable.dir}\"}"
+"#,
+        )
+        .unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        let w = write(&plan.steps[0]);
+        assert_eq!(w.dest, "/etc/myapp/config.json");
+        // The literal JSON braces survive; the @{...} ref is resolved.
+        assert_eq!(w.content, "{\"name\": \"myapp\", \"dir\": \"/etc/myapp\"}");
+    }
+
+    #[test]
+    fn content_entry_keeps_literal_braces_verbatim() {
+        let module = FileModule;
+        let manifest = crate::manifest::parse(
+            r#"
+[[file]]
+dest = "/tmp/cfg.json"
+content = """
+{
+  "nested": {"enabled": true},
+  "list": [1, 2]
+}
+"""
+"#,
+        )
+        .unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            write(&plan.steps[0]).content,
+            "{\n  \"nested\": {\"enabled\": true},\n  \"list\": [1, 2]\n}\n"
+        );
+    }
+
+    #[test]
+    fn content_entry_with_mode_owner_writes_then_chmod_chown() {
+        let module = FileModule;
+        let manifest = crate::manifest::parse(
+            r#"
+[[file]]
+dest = "/etc/myapp/app.conf"
+content = "key=value"
+mode = "600"
+owner = "root"
+"#,
+        )
+        .unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        // Contract order: write first, mode/owner last.
+        assert_eq!(plan.steps.len(), 3);
+        assert_eq!(write(&plan.steps[0]).dest, "/etc/myapp/app.conf");
+        assert_eq!(write(&plan.steps[0]).content, "key=value");
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["chmod", "600", "/etc/myapp/app.conf"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[2]).argv,
+            vec!["chown", "root", "/etc/myapp/app.conf"]
+        );
+        assert!(cmd(&plan.steps[2]).sudo);
+    }
+
+    #[test]
+    fn content_and_source_entry_fails_at_parse() {
+        let content = "[[file]]\nsource = \"/a\"\ndest = \"/b\"\ncontent = \"x\"\n";
+        assert!(crate::manifest::parse(content).is_err());
+    }
+
+    #[test]
+    fn content_with_non_default_op_fails_at_parse() {
+        let content = "[[file]]\nop = \"move\"\ndest = \"/b\"\ncontent = \"x\"\n";
+        assert!(crate::manifest::parse(content).is_err());
     }
 }

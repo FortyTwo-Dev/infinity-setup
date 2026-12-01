@@ -11,9 +11,9 @@ systemctl daemon-reload
 # @verb: start
 # @description: Start system units
 # @requires: sudo
-systemctl start {packages}
+systemctl start @{packages}
 
 # @verb: restart
 # @description: Restart system units
 # @requires: sudo
-systemctl restart {packages}
+systemctl restart @{packages}

@@ -148,7 +148,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             pkg.join("custom.sh"),
-            "# @verb: install\n# @description: Install packages\n# @requires: sudo\ndnf install -y --allowerasing {packages}\n",
+            "# @verb: install\n# @description: Install packages\n# @requires: sudo\ndnf install -y --allowerasing @{packages}\n",
         )
         .unwrap();
 

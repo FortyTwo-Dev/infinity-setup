@@ -1,7 +1,10 @@
 # ADR-0004 : Template-driven command translation (approach B)
 
-- **Status** : `accepted`
+- **Status** : `deprecated`
 - **Date** : 2026-09-24
+
+> Superseded by ADR-0008 for the placeholder syntax: template placeholders
+> are now written `@{name}` (e.g. `@{packages}`), not `{name}`.
 
 ## Validation
 

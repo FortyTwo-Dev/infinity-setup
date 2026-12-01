@@ -201,7 +201,7 @@ registry = "docker.io"
 
 [[quadlet]]
 name = "app"
-image = "{variable.registry}/app@sha256:abc"
+image = "@{variable.registry}/app@sha256:abc"
 "#,
         );
         let plan = module

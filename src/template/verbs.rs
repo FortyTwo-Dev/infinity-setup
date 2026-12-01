@@ -8,7 +8,7 @@ use crate::directive;
 pub struct Verb {
     pub name: String,
     pub description: Option<String>,
-    /// Target path template of a `template` verb (`# @dest: {home}/.../{name}.socket`).
+    /// Target path template of a `template` verb (`# @dest: @{home}/.../@{name}.socket`).
     pub dest: Option<String>,
     pub sudo: bool,
     pub exit_codes: Vec<i32>,
@@ -105,7 +105,7 @@ mod tests {
 # @verb: install
 # @description: Install packages
 # @requires: sudo
-dnf install -y {packages}
+dnf install -y @{packages}
 
 # @verb: update
 # @exit-codes: 100
@@ -119,7 +119,7 @@ dnf check-update
         assert_eq!(verbs.len(), 2);
 
         let install = &verbs["install"];
-        assert_eq!(install.command, "dnf install -y {packages}");
+        assert_eq!(install.command, "dnf install -y @{packages}");
         assert!(install.sudo);
         assert_eq!(install.description.as_deref(), Some("Install packages"));
 
@@ -132,32 +132,32 @@ dnf check-update
     fn template_verb_keeps_multiline_body_and_dest() {
         let content = r#"#!/usr/bin/env bash
 # @verb: socket
-# @dest: {home}/.config/containers/systemd/{name}.socket
+# @dest: @{home}/.config/containers/systemd/@{name}.socket
 # @description: Socket unit
 [Unit]
 # a comment is kept in the body
 Description=Socket
 [Socket]
-{listen_lines}
+@{listen_lines}
 "#;
         let verbs = parse(content).unwrap();
         let socket = &verbs["socket"];
         assert_eq!(
             socket.dest.as_deref(),
-            Some("{home}/.config/containers/systemd/{name}.socket")
+            Some("@{home}/.config/containers/systemd/@{name}.socket")
         );
         assert_eq!(
             socket.body,
-            "[Unit]\n# a comment is kept in the body\nDescription=Socket\n[Socket]\n{listen_lines}"
+            "[Unit]\n# a comment is kept in the body\nDescription=Socket\n[Socket]\n@{listen_lines}"
         );
         // The command of a template verb is its last non-comment line.
-        assert_eq!(socket.command, "{listen_lines}");
+        assert_eq!(socket.command, "@{listen_lines}");
     }
 
     #[test]
     fn command_verb_body_holds_single_line() {
         let verbs = parse(sample()).unwrap();
-        assert_eq!(verbs["install"].body, "dnf install -y {packages}");
+        assert_eq!(verbs["install"].body, "dnf install -y @{packages}");
         assert!(verbs["install"].dest.is_none());
     }
 }

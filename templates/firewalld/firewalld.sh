@@ -6,7 +6,7 @@
 # @verb: forward
 # @description: Add a permanent forward port
 # @requires: sudo
-firewall-cmd --permanent --add-forward-port=port={port}:proto={proto}:toport={to_port}
+firewall-cmd --permanent --add-forward-port=port=@{port}:proto=@{proto}:toport=@{to_port}
 
 # @verb: reload
 # @description: Reload firewalld to apply the permanent rules

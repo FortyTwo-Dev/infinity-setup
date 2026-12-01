@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # e2e-extract.sh — end-to-end test of the extract module, executed INSIDE
 # the VM. Downloads a tar.gz served over a local HTTP server, then extracts
-# it via a {download.<name>.dest} cross-reference, and asserts the content.
+# it via a @{download.<name>.dest} cross-reference, and asserts the content.
 #
 # Expects: ~/infinity-setup (binary) and ~/templates/ already copied by
 # `vm-test.sh up`.
@@ -24,7 +24,7 @@ SHA=$(sha256sum "$WORK/payload.tar.gz" | cut -d' ' -f1)
 sleep 1
 trap 'kill "$(cat "$WORK/http.pid")" 2>/dev/null || true' EXIT
 
-# Manifest: download then extract, linked by {download.payload.dest}.
+# Manifest: download then extract, linked by @{download.payload.dest}.
 cat > "$WORK/extract-test.isetup" <<EOF
 [variable]
 tmp = "$WORK"
@@ -32,12 +32,12 @@ tmp = "$WORK"
 [[download]]
 name = "payload"
 url = "http://127.0.0.1:8766/payload.tar.gz"
-dest = "{variable.tmp}/payload.tar.gz"
+dest = "@{variable.tmp}/payload.tar.gz"
 sha256 = "$SHA"
 
 [[extract]]
-source = "{download.payload.dest}"
-dest = "{variable.tmp}/out"
+source = "@{download.payload.dest}"
+dest = "@{variable.tmp}/out"
 EOF
 
 cd "$HOME"

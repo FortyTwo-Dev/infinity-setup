@@ -15,9 +15,9 @@ pacman -Su --noconfirm
 # @verb: install
 # @description: Install packages
 # @requires: sudo
-pacman -S --noconfirm {packages}
+pacman -S --noconfirm @{packages}
 
 # @verb: remove
 # @description: Remove packages
 # @requires: sudo
-pacman -R --noconfirm {packages}
+pacman -R --noconfirm @{packages}

@@ -134,7 +134,7 @@ mod tests {
     fn unit_names_resolved_at_parse_flow_into_steps() {
         let module = SystemdModule;
         let manifest = manifest_with(
-            "[variable]\nsvc = \"traefik\"\n\n[systemd]\nstart = [\"{variable.svc}.socket\"]\n",
+            "[variable]\nsvc = \"traefik\"\n\n[systemd]\nstart = [\"@{variable.svc}.socket\"]\n",
         );
         let plan = module.plan("fedora", &manifest, &user_config()).unwrap();
         assert_eq!(

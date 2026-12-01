@@ -3,31 +3,31 @@
 # default is "<name>.unit"). Copy this file per service (e.g. traefik.unit).
 #
 # Quadlet does not generate .socket files (podman 6.x): the engine places the
-# socket as a NATIVE systemd unit in {systemd_dir} (~/.config/systemd/user/
+# socket as a NATIVE systemd unit in @{systemd_dir} (~/.config/systemd/user/
 # rootless, /etc/systemd/system/ rootful), which activates the quadlet-generated
 # <name>.service on the first connection.
 
 # @verb: socket
-# @dest: {systemd_dir}/{name}.socket
-# @description: {name} socket unit
+# @dest: @{systemd_dir}/@{name}.socket
+# @description: @{name} socket unit
 [Unit]
-Description={name} socket activation
+Description=@{name} socket activation
 [Socket]
-{listen_lines}
+@{listen_lines}
 [Install]
 WantedBy=sockets.target
 
 # @verb: container
-# @dest: {quadlet_dir}/{name}.container
-# @description: {name} container unit
+# @dest: @{quadlet_dir}/@{name}.container
+# @description: @{name} container unit
 [Unit]
-Description={name}
+Description=@{name}
 [Container]
-Image={image}
-ContainerName={container_name}
-{publish_lines}
-{volume_lines}
-{env_file_lines}
+Image=@{image}
+ContainerName=@{container_name}
+@{publish_lines}
+@{volume_lines}
+@{env_file_lines}
 NoNewPrivileges=true
 DropCapability=ALL
 ReadOnly=true
