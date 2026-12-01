@@ -10,6 +10,11 @@ pub struct Step {
     /// The command split into words, for display and direct execution when no
     /// shell operator is present.
     pub argv: Vec<String>,
+    /// Whether the command must run through `sh -c`. Decided from the raw
+    /// template command at plan time, never from the substituted text: a value
+    /// that happens to contain an operator must not switch a plain command to
+    /// shell execution.
+    pub shell: bool,
     pub sudo: bool,
     pub allowed_exit_codes: Vec<i32>,
 }
@@ -19,12 +24,13 @@ impl Step {
     pub fn is_success(&self, code: i32) -> bool {
         code == 0 || self.allowed_exit_codes.contains(&code)
     }
+}
 
-    /// Whether the command contains a shell operator and must run via `sh -c`.
-    pub fn needs_shell(&self) -> bool {
-        const OPS: [&str; 7] = ["|", "&&", "||", ">", "<", ";", ">>"];
-        self.command.split_whitespace().any(|w| OPS.contains(&w))
-    }
+/// Whether a raw template command contains a shell operator and must run via
+/// `sh -c`.
+pub fn needs_shell(command: &str) -> bool {
+    const OPS: [&str; 7] = ["|", "&&", "||", ">", "<", ";", ">>"];
+    command.split_whitespace().any(|w| OPS.contains(&w))
 }
 
 impl fmt::Display for Step {
@@ -121,6 +127,7 @@ mod tests {
                 description: "Install packages".into(),
                 command: "dnf install".into(),
                 argv: vec!["dnf".into(), "install".into()],
+                shell: false,
                 sudo: true,
                 allowed_exit_codes: vec![],
             })],
@@ -134,6 +141,7 @@ mod tests {
             description: String::new(),
             command: "true".into(),
             argv: vec!["true".into()],
+            shell: false,
             sudo: false,
             allowed_exit_codes: vec![],
         });
@@ -176,6 +184,7 @@ mod tests {
             description: String::new(),
             command: String::new(),
             argv: vec![],
+            shell: false,
             sudo: false,
             allowed_exit_codes: vec![100],
         };
@@ -185,16 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn step_detects_shell_operators() {
-        let mut step = Step {
-            description: String::new(),
-            command: "echo a | sha256sum -c -".into(),
-            argv: vec![],
-            sudo: false,
-            allowed_exit_codes: vec![],
-        };
-        assert!(step.needs_shell());
-        step.command = "dnf install -y git".into();
-        assert!(!step.needs_shell());
+    fn detects_shell_operators_in_a_raw_command() {
+        assert!(needs_shell("echo a | sha256sum -c -"));
+        assert!(needs_shell(
+            "mkdir -p /tmp/a && tar -xf /tmp/a.tar -C /tmp/a"
+        ));
+        assert!(needs_shell(
+            "grep -q x /etc/subuid || usermod --add-subuids 1-2 x"
+        ));
+        assert!(!needs_shell("dnf install -y git"));
     }
 }
