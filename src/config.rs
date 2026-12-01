@@ -1,7 +1,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 /// Path of the system-wide config file: the last file consulted before the
@@ -16,6 +16,10 @@ pub struct Config {
     /// Rootless mode (user units and quadlets, `systemctl --user`) when true;
     /// rootful mode (system dirs, commands under sudo) when false.
     pub user_mode: bool,
+    /// Account whose rootless session quadlet and systemd target (ADR-0012).
+    /// Resolved with `getent passwd` when a module needs it; `None` targets the
+    /// invoking user. Requires `user_mode = true`.
+    pub target_user: Option<String>,
 }
 
 impl Default for Config {
@@ -23,6 +27,7 @@ impl Default for Config {
         Config {
             templates_dir: PathBuf::from("templates"),
             user_mode: true,
+            target_user: None,
         }
     }
 }
@@ -31,17 +36,23 @@ impl Default for Config {
 struct RawConfig {
     templates_dir: Option<PathBuf>,
     user_mode: Option<bool>,
+    target_user: Option<String>,
 }
 
 impl Config {
     /// Parse a config file body; absent fields keep their defaults.
     pub fn parse(content: &str) -> Result<Config> {
         let raw: RawConfig = toml::from_str(content).context("parsing config file")?;
+        let user_mode = raw.user_mode.unwrap_or(true);
+        if raw.target_user.is_some() && !user_mode {
+            bail!("`target_user` requires `user_mode = true` (rootless)");
+        }
         Ok(Config {
             templates_dir: raw
                 .templates_dir
                 .unwrap_or_else(|| PathBuf::from("templates")),
-            user_mode: raw.user_mode.unwrap_or(true),
+            user_mode,
+            target_user: raw.target_user,
         })
     }
 
@@ -139,6 +150,20 @@ mod tests {
         let config = Config::parse("user_mode = false\n").unwrap();
         assert_eq!(config.templates_dir, PathBuf::from("templates"));
         assert!(!config.user_mode);
+        assert!(config.target_user.is_none());
+    }
+
+    #[test]
+    fn parse_target_user() {
+        let config = Config::parse("target_user = \"appmgr\"\n").unwrap();
+        assert_eq!(config.target_user.as_deref(), Some("appmgr"));
+        assert!(config.user_mode);
+    }
+
+    #[test]
+    fn parse_rejects_target_user_in_rootful_mode() {
+        let err = Config::parse("target_user = \"appmgr\"\nuser_mode = false\n").unwrap_err();
+        assert!(err.to_string().contains("target_user"), "got: {err}");
     }
 
     #[test]

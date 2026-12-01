@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::Config;
 use crate::manifest::{Manifest, QuadletDirs};
 use crate::plan::Plan;
+use crate::target::TargetUser;
 use crate::template::{TemplateSet, VerbValue};
 
 use super::Module;
@@ -31,7 +32,22 @@ impl Module for QuadletModule {
         if manifest.quadlets.is_empty() {
             return Ok(Plan::default());
         }
-        let home = std::env::var("HOME").context("HOME is not set")?;
+        // ADR-0012: with target_user, the units belong to another account's
+        // home and are chowned to it; without it, the invoking user is the
+        // target, as before.
+        let target = match &config.target_user {
+            Some(name) => {
+                if !config.user_mode {
+                    bail!("`target_user` requires `user_mode = true`");
+                }
+                Some(TargetUser::resolve(name)?)
+            }
+            None => None,
+        };
+        let home = match &target {
+            Some(target) => target.home.to_string_lossy().into_owned(),
+            None => std::env::var("HOME").context("HOME is not set")?,
+        };
         // ADR-0006: user_mode selects the target directories — rootless units
         // under ~/.config, rootful units under /etc.
         let dirs = if config.user_mode {
@@ -44,7 +60,10 @@ impl Module for QuadletModule {
         // always, the `socket` verb only when socket activation is declared.
         let mut steps = Vec::new();
         for entry in &manifest.quadlets {
-            let item = entry.item(&dirs);
+            let mut item = entry.item(&dirs);
+            if let Some(target) = &target {
+                item.insert("owner".to_string(), target.owner());
+            }
             let mut values: BTreeMap<String, VerbValue> = BTreeMap::new();
             values.insert(
                 "container".to_string(),
@@ -274,5 +293,50 @@ image = "docker.io/app@sha256:def"
             write(&plan.steps[0]).dest,
             format!("{home}/.config/containers/systemd/app.container")
         );
+    }
+
+    #[test]
+    fn target_user_writes_into_its_home_and_chowns_the_units() {
+        let module = QuadletModule;
+        let manifest = manifest_with(
+            r#"
+[[quadlet]]
+name = "traefik"
+template = "app.unit"
+image = "docker.io/traefik:v3.4@sha256:abc"
+socket = ["8443/tcp"]
+"#,
+        );
+        let config = Config {
+            target_user: Some("root".to_string()),
+            ..Config::default()
+        };
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        assert_eq!(plan.steps.len(), 2);
+        let socket = write(&plan.steps[0]);
+        assert_eq!(socket.dest, "/root/.config/systemd/user/traefik.socket");
+        assert_eq!(socket.owner.as_deref(), Some("root:"));
+        assert!(!socket.sudo);
+
+        let container = write(&plan.steps[1]);
+        assert_eq!(
+            container.dest,
+            "/root/.config/containers/systemd/traefik.container"
+        );
+        assert_eq!(container.owner.as_deref(), Some("root:"));
+    }
+
+    #[test]
+    fn target_user_requires_rootless_mode() {
+        let module = QuadletModule;
+        let manifest =
+            manifest_with("[[quadlet]]\nname = \"app\"\nimage = \"docker.io/app@sha256:def\"\n");
+        let config = Config {
+            user_mode: false,
+            target_user: Some("root".to_string()),
+            ..Config::default()
+        };
+        assert!(module.plan("fedora", &manifest, &config).is_err());
     }
 }

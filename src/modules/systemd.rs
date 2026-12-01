@@ -1,8 +1,9 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 
 use crate::config::Config;
 use crate::manifest::Manifest;
-use crate::plan::Plan;
+use crate::plan::{Plan, PlanStep, Step};
+use crate::target::TargetUser;
 use crate::template::TemplateSet;
 
 use super::Module;
@@ -29,17 +30,105 @@ impl Module for SystemdModule {
         // ADR-0009: [systemd] is a generic verb map — validate it against the
         // contract (unknown verb, kind mismatch), then render it as-is.
         templates.validate_values(&manifest.systemd)?;
-        // ADR-0006: user_mode selects the template — rootless drives the user
-        // manager (`systemctl --user`, no sudo), rootful the system manager
-        // under sudo.
-        let template = if config.user_mode {
-            "user.sh"
-        } else {
-            "system.sh"
+
+        // ADR-0012: with target_user, drive another account's rootless manager
+        // from a root run. Without it, the invoking user is the target.
+        let target = target_user(config)?;
+        let Some(target) = target else {
+            // ADR-0006: user_mode selects the template — rootless drives the
+            // user manager (`systemctl --user`, no sudo), rootful the system
+            // manager under sudo.
+            let template = if config.user_mode {
+                "user.sh"
+            } else {
+                "system.sh"
+            };
+            let steps = templates.steps_for_in(template, &manifest.systemd)?;
+            return Ok(Plan { steps });
         };
-        let steps = templates.steps_for_in(template, &manifest.systemd)?;
+
+        let rendered = templates.steps_for_in("user.sh", &manifest.systemd)?;
+        if rendered.is_empty() {
+            return Ok(Plan::default());
+        }
+        let mut steps = Vec::with_capacity(rendered.len() + 2);
+        steps.push(command_step(
+            "Enable lingering for the target user",
+            format!("loginctl enable-linger {}", target.name),
+        ));
+        steps.push(command_step(
+            "Start the target user manager",
+            format!("systemctl start user@{}.service", target.uid),
+        ));
+        steps.extend(
+            rendered
+                .into_iter()
+                .map(|step| wrap_as_target(step, &target)),
+        );
         Ok(Plan { steps })
     }
+}
+
+/// Resolve `target_user` (ADR-0012) when configured; it implies rootless mode.
+fn target_user(config: &Config) -> Result<Option<TargetUser>> {
+    let Some(name) = &config.target_user else {
+        return Ok(None);
+    };
+    if !config.user_mode {
+        bail!("`target_user` requires `user_mode = true`");
+    }
+    Ok(Some(TargetUser::resolve(name)?))
+}
+
+/// A root command of the target preflight (`loginctl`, `systemctl`).
+fn command_step(description: &str, command: String) -> PlanStep {
+    let argv = command.split_whitespace().map(str::to_string).collect();
+    PlanStep::Command(Step {
+        description: description.to_string(),
+        command,
+        argv,
+        shell: false,
+        sudo: false,
+        allowed_exit_codes: Vec::new(),
+    })
+}
+
+/// Run one rendered `user.sh` command inside the target's session:
+/// `runuser -u <name> -- env XDG_RUNTIME_DIR=… DBUS_SESSION_BUS_ADDRESS=… <cmd>`.
+/// The resulting step runs as root and never through a shell; a command that
+/// needed a shell is passed as `sh -c <command>` to `runuser`.
+fn wrap_as_target(step: PlanStep, target: &TargetUser) -> PlanStep {
+    let PlanStep::Command(step) = step else {
+        return step;
+    };
+    let mut argv = vec![
+        "runuser".to_string(),
+        "-u".to_string(),
+        target.name.clone(),
+        "--".to_string(),
+        "env".to_string(),
+        format!("XDG_RUNTIME_DIR=/run/user/{}", target.uid),
+        format!(
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{}/bus",
+            target.uid
+        ),
+    ];
+    if step.shell {
+        argv.push("sh".to_string());
+        argv.push("-c".to_string());
+        argv.push(step.command.clone());
+    } else {
+        argv.extend(step.argv.iter().cloned());
+    }
+    let command = argv.join(" ");
+    PlanStep::Command(Step {
+        description: step.description,
+        command,
+        argv,
+        shell: false,
+        sudo: false,
+        allowed_exit_codes: step.allowed_exit_codes,
+    })
 }
 
 #[cfg(test)]
@@ -302,5 +391,69 @@ mod tests {
         assert!(SystemdModule.plan("fedora", &manifest, &config).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn target_user_starts_the_manager_and_wraps_commands() {
+        let module = SystemdModule;
+        let manifest = manifest_with("[systemd]\nreload = true\nstart = [\"a.socket\"]\n");
+        let config = Config {
+            target_user: Some("root".to_string()),
+            ..Config::default()
+        };
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        // Two preflight steps, then the two rendered verbs, wrapped.
+        assert_eq!(plan.steps.len(), 4);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["loginctl", "enable-linger", "root"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["systemctl", "start", "user@0.service"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[2]).command,
+            "runuser -u root -- env XDG_RUNTIME_DIR=/run/user/0 \
+             DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus \
+             systemctl --user daemon-reload"
+        );
+        assert!(!cmd(&plan.steps[2]).sudo);
+        assert!(!cmd(&plan.steps[2]).shell);
+        assert_eq!(
+            cmd(&plan.steps[3]).command,
+            "runuser -u root -- env XDG_RUNTIME_DIR=/run/user/0 \
+             DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus \
+             systemctl --user start a.socket"
+        );
+    }
+
+    #[test]
+    fn target_user_with_no_rendered_step_does_not_start_the_manager() {
+        let module = SystemdModule;
+        let manifest = manifest_with("[systemd]\nreload = false\nstart = []\n");
+        let config = Config {
+            target_user: Some("root".to_string()),
+            ..Config::default()
+        };
+        assert!(
+            module
+                .plan("fedora", &manifest, &config)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn target_user_requires_rootless_mode() {
+        let module = SystemdModule;
+        let manifest = manifest_with("[systemd]\nreload = true\n");
+        let config = Config {
+            user_mode: false,
+            target_user: Some("root".to_string()),
+            ..Config::default()
+        };
+        assert!(module.plan("fedora", &manifest, &config).is_err());
     }
 }

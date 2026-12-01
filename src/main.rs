@@ -5,12 +5,14 @@ mod manifest;
 mod modules;
 mod plan;
 mod runner;
+mod target;
 mod template;
 
 use std::env;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use config::Config;
 use modules::registry;
@@ -125,7 +127,28 @@ fn detect(config: &Config) -> Result<()> {
     }
 }
 
+/// `target_user` writes under another account's home and calls `runuser`, so
+/// `apply` must run as root (ADR-0012). `plan` and `check` only render steps
+/// and stay unprivileged.
+fn require_root() -> Result<()> {
+    let output = Command::new("id")
+        .arg("-u")
+        .output()
+        .context("running `id -u`")?;
+    let uid = String::from_utf8_lossy(&output.stdout);
+    if uid.trim() != "0" {
+        bail!(
+            "`target_user` requires running as root (effective uid {})",
+            uid.trim()
+        );
+    }
+    Ok(())
+}
+
 fn target(command: &str, path: &str, distro: Option<&str>, config: &Config) -> Result<()> {
+    if command == "apply" && config.target_user.is_some() {
+        require_root()?;
+    }
     let manifest = manifest::load(Path::new(path))?;
     let distro_id = match distro {
         Some(id) => id.to_string(),
