@@ -11,7 +11,7 @@ use crate::plan::{PlanStep, Step};
 use crate::template::contract::{Contract, DistroSpec, VerbKind};
 use crate::template::verbs::{Verb, parse};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerbValue {
     Flag(bool),
     List(Vec<String>),
@@ -77,6 +77,44 @@ impl TemplateSet {
         candidates.iter().find_map(|c| self.resolve_candidate(c))
     }
 
+    /// Validate manifest values against the contract (ADR-0009): every name
+    /// must be a declared verb — the error lists the known verbs, so a typo
+    /// like `enabel` fails loudly — and the value variant must match the
+    /// declared kind: `flag` <-> `Flag`, `list` <-> `List`/`Items`,
+    /// `template` <-> `Items`.
+    pub fn validate_values(&self, values: &BTreeMap<String, VerbValue>) -> Result<()> {
+        for (name, value) in values {
+            let Some(kind) = self.contract.verbs.get(name) else {
+                let known = self
+                    .contract
+                    .verbs
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                bail!(
+                    "unknown verb `{name}` for module `{}` (known verbs: {known})",
+                    self.contract.name
+                );
+            };
+            let matches = matches!(
+                (kind, value),
+                (VerbKind::Flag, VerbValue::Flag(_))
+                    | (VerbKind::List, VerbValue::List(_) | VerbValue::Items(_))
+                    | (VerbKind::Template, VerbValue::Items(_))
+            );
+            if !matches {
+                bail!(
+                    "verb `{name}` of module `{}` is declared `{}` in the contract but the manifest provides {}",
+                    self.contract.name,
+                    kind_name(*kind),
+                    value_kind(value),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Assemble concrete steps for a distribution, following the contract
     /// order. Verbs missing from the template (e.g. `autoremove` on pacman) are
     /// silently skipped, as are inactive flags, empty lists and items whose
@@ -118,6 +156,24 @@ impl TemplateSet {
             steps.extend(steps_for_verb(name, template, *kind, value, verb)?);
         }
         Ok(steps)
+    }
+}
+
+/// The contract-side name of a verb kind, for error messages.
+fn kind_name(kind: VerbKind) -> &'static str {
+    match kind {
+        VerbKind::Flag => "flag",
+        VerbKind::List => "list",
+        VerbKind::Template => "template",
+    }
+}
+
+/// A human-readable description of a value variant, for error messages.
+fn value_kind(value: &VerbValue) -> &'static str {
+    match value {
+        VerbValue::Flag(_) => "a flag (boolean)",
+        VerbValue::List(_) => "a list of strings",
+        VerbValue::Items(_) => "items",
     }
 }
 
@@ -693,6 +749,82 @@ mod tests {
         let set = template_set();
         let err = set.steps_for_in("nope.unit", &BTreeMap::new()).unwrap_err();
         assert!(err.to_string().contains("unknown template file: nope.unit"));
+    }
+
+    #[test]
+    fn validate_values_accepts_matching_kinds() {
+        let set = set();
+        let mut values = BTreeMap::new();
+        values.insert("update".to_string(), VerbValue::Flag(true));
+        values.insert(
+            "install".to_string(),
+            VerbValue::List(vec!["git".to_string()]),
+        );
+        assert!(set.validate_values(&values).is_ok());
+
+        // A `list` verb also accepts items.
+        let mut values = BTreeMap::new();
+        values.insert(
+            "install".to_string(),
+            VerbValue::Items(vec![BTreeMap::new()]),
+        );
+        assert!(set.validate_values(&values).is_ok());
+
+        // A `template` verb accepts items.
+        let set = template_set();
+        let mut values = BTreeMap::new();
+        values.insert("socket".to_string(), VerbValue::Items(vec![quadlet_item()]));
+        assert!(set.validate_values(&values).is_ok());
+
+        // An empty map is valid.
+        assert!(set.validate_values(&BTreeMap::new()).is_ok());
+    }
+
+    #[test]
+    fn validate_values_unknown_verb_lists_known_verbs() {
+        let set = set();
+        let mut values = BTreeMap::new();
+        values.insert("enabel".to_string(), VerbValue::List(vec![]));
+        let err = set.validate_values(&values).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("unknown verb `enabel`"), "got: {msg}");
+        for known in ["update", "install", "autoremove"] {
+            assert!(msg.contains(known), "known verb {known} missing: {msg}");
+        }
+    }
+
+    #[test]
+    fn validate_values_kind_mismatch_errors() {
+        let set = set();
+        // Flag value for a list verb.
+        let mut values = BTreeMap::new();
+        values.insert("install".to_string(), VerbValue::Flag(true));
+        let err = set.validate_values(&values).unwrap_err();
+        assert!(err.to_string().contains("`install`"), "got: {err}");
+        assert!(err.to_string().contains("`list`"), "got: {err}");
+        assert!(err.to_string().contains("flag"), "got: {err}");
+
+        // List value for a flag verb.
+        let mut values = BTreeMap::new();
+        values.insert("update".to_string(), VerbValue::List(vec!["x".to_string()]));
+        let err = set.validate_values(&values).unwrap_err();
+        assert!(err.to_string().contains("`update`"), "got: {err}");
+        assert!(err.to_string().contains("`flag`"), "got: {err}");
+
+        // Items value for a flag verb.
+        let mut values = BTreeMap::new();
+        values.insert(
+            "autoremove".to_string(),
+            VerbValue::Items(vec![BTreeMap::new()]),
+        );
+        assert!(set.validate_values(&values).is_err());
+
+        // List value for a template verb (only items are valid).
+        let set = template_set();
+        let mut values = BTreeMap::new();
+        values.insert("socket".to_string(), VerbValue::List(vec!["x".to_string()]));
+        let err = set.validate_values(&values).unwrap_err();
+        assert!(err.to_string().contains("`template`"), "got: {err}");
     }
 
     #[test]

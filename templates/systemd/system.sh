@@ -8,6 +8,11 @@
 # @requires: sudo
 systemctl daemon-reload
 
+# @verb: enable
+# @description: Enable system units
+# @requires: sudo
+systemctl enable @{packages}
+
 # @verb: start
 # @description: Start system units
 # @requires: sudo
@@ -17,3 +22,13 @@ systemctl start @{packages}
 # @description: Restart system units
 # @requires: sudo
 systemctl restart @{packages}
+
+# @verb: stop
+# @description: Stop system units
+# @requires: sudo
+systemctl stop @{packages}
+
+# @verb: disable
+# @description: Disable system units
+# @requires: sudo
+systemctl disable @{packages}

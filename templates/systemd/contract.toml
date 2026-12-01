@@ -1,5 +1,5 @@
 name = "systemd"
-order = ["reload", "start", "restart"]
+order = ["reload", "enable", "start", "restart", "stop", "disable"]
 
 [[distros]]
 id = "fedora"
@@ -28,8 +28,17 @@ detect = ["arch"]
 [verbs.reload]
 kind = "flag"
 
+[verbs.enable]
+kind = "list"
+
 [verbs.start]
 kind = "list"
 
 [verbs.restart]
+kind = "list"
+
+[verbs.stop]
+kind = "list"
+
+[verbs.disable]
 kind = "list"
