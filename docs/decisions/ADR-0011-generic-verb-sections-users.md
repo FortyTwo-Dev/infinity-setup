@@ -168,7 +168,8 @@ failures and defaults. `tests/vm/e2e-users.sh` creates a group and a user,
 pins the uid, sets a supplementary group and a shell, assigns subordinate IDs,
 enables lingering, applies the manifest **twice** (idempotency), then removes
 the account, asserting each state with `getent`, `id`, `grep /etc/subuid` and
-`loginctl`. It runs on Fedora and Debian (dnf and apt families).
+`loginctl`. It runs on Fedora, Debian and Arch (dnf, apt and pacman
+families).
 
 ## Consequences
 
