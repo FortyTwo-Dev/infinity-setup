@@ -31,26 +31,29 @@ impl Module for SystemdModule {
         // contract (unknown verb, kind mismatch), then render it as-is.
         templates.validate_values(&manifest.systemd)?;
 
+        // A manifest that declares no systemd verb needs no target: do not
+        // resolve a machine-wide target before the [users] module could create
+        // it (ADR-0012).
+        if manifest.systemd.is_empty() {
+            return Ok(Plan::default());
+        }
+
         // ADR-0012: with target_user, drive another account's rootless manager
         // from a root run. Without it, the invoking user is the target.
-        let target = target_user(config)?;
-        let Some(target) = target else {
-            // ADR-0006: user_mode selects the template — rootless drives the
-            // user manager (`systemctl --user`, no sudo), rootful the system
-            // manager under sudo.
-            let template = if config.user_mode {
-                "user.sh"
-            } else {
-                "system.sh"
-            };
-            let steps = templates.steps_for_in(template, &manifest.systemd)?;
-            return Ok(Plan { steps });
+        let target = target_user(config, manifest)?;
+        let template = if target.is_some() || config.user_mode {
+            "user.sh"
+        } else {
+            "system.sh"
         };
-
-        let rendered = templates.steps_for_in("user.sh", &manifest.systemd)?;
+        let rendered = templates.steps_for_in(template, &manifest.systemd)?;
         if rendered.is_empty() {
             return Ok(Plan::default());
         }
+        let Some(target) = target else {
+            return Ok(Plan { steps: rendered });
+        };
+
         let mut steps = Vec::with_capacity(rendered.len() + 2);
         steps.push(command_step(
             "Enable lingering for the target user",
@@ -69,9 +72,14 @@ impl Module for SystemdModule {
     }
 }
 
-/// Resolve `target_user` (ADR-0012) when configured; it implies rootless mode.
-fn target_user(config: &Config) -> Result<Option<TargetUser>> {
-    let Some(name) = &config.target_user else {
+/// Resolve the effective `target_user` (ADR-0012) when configured; it implies
+/// rootless mode. The manifest value wins over the config default.
+fn target_user(config: &Config, manifest: &Manifest) -> Result<Option<TargetUser>> {
+    let Some(name) = manifest
+        .target_user
+        .as_deref()
+        .or(config.target_user.as_deref())
+    else {
         return Ok(None);
     };
     if !config.user_mode {
@@ -455,5 +463,92 @@ mod tests {
             ..Config::default()
         };
         assert!(module.plan("fedora", &manifest, &config).is_err());
+    }
+
+    #[test]
+    fn manifest_target_user_wins_over_config_target_user() {
+        let module = SystemdModule;
+        let manifest = manifest_with("target_user = \"root\"\n\n[systemd]\nreload = true\n");
+        let config = Config {
+            target_user: Some("daemon".to_string()),
+            ..Config::default()
+        };
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["loginctl", "enable-linger", "root"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["systemctl", "start", "user@0.service"]
+        );
+    }
+
+    #[test]
+    fn no_systemd_work_does_not_resolve_the_target() {
+        let module = SystemdModule;
+        let manifest = manifest_with("");
+        let config = Config {
+            target_user: Some("no-such-user-xyz".to_string()),
+            ..Config::default()
+        };
+        assert!(
+            module
+                .plan("fedora", &manifest, &config)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn manifest_target_user_requires_rootless_mode() {
+        let module = SystemdModule;
+        let manifest = manifest_with("target_user = \"root\"\n\n[systemd]\nreload = true\n");
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        assert!(module.plan("fedora", &manifest, &config).is_err());
+    }
+
+    #[test]
+    fn shell_command_is_passed_to_sh_inside_runuser() {
+        let dir = std::env::temp_dir().join(format!("isetup-systemd-shell-{}", std::process::id()));
+        let module_dir = dir.join("systemd");
+        std::fs::create_dir_all(&module_dir).unwrap();
+        std::fs::write(
+            module_dir.join("contract.toml"),
+            "name = \"systemd\"\norder = [\"start\"]\n\n\
+             [[distros]]\nid = \"fedora\"\nmanager = \"systemd\"\ntemplate = \"user.sh\"\ndetect = [\"fedora\"]\n\n\
+             [verbs.start]\nkind = \"list\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            module_dir.join("user.sh"),
+            "# @verb: start\nsystemctl --user start @{packages} | cat\n",
+        )
+        .unwrap();
+
+        let config = Config {
+            templates_dir: dir.clone(),
+            target_user: Some("root".to_string()),
+            ..Config::default()
+        };
+        let manifest = manifest_with("[systemd]\nstart = [\"a.socket\"]\n");
+        let plan = SystemdModule.plan("fedora", &manifest, &config).unwrap();
+
+        let last = cmd(plan.steps.last().unwrap());
+        assert!(
+            last.argv.ends_with(&[
+                "sh".to_string(),
+                "-c".to_string(),
+                "systemctl --user start a.socket | cat".to_string()
+            ]),
+            "got: {:?}",
+            last.argv
+        );
+        assert!(!last.shell);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

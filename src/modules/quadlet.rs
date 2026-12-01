@@ -35,7 +35,11 @@ impl Module for QuadletModule {
         // ADR-0012: with target_user, the units belong to another account's
         // home and are chowned to it; without it, the invoking user is the
         // target, as before.
-        let target = match &config.target_user {
+        let target = match manifest
+            .target_user
+            .as_deref()
+            .or(config.target_user.as_deref())
+        {
             Some(name) => {
                 if !config.user_mode {
                     bail!("`target_user` requires `user_mode = true`");
@@ -49,21 +53,20 @@ impl Module for QuadletModule {
             None => std::env::var("HOME").context("HOME is not set")?,
         };
         // ADR-0006: user_mode selects the target directories — rootless units
-        // under ~/.config, rootful units under /etc.
-        let dirs = if config.user_mode {
-            QuadletDirs::user(&home)
-        } else {
-            QuadletDirs::system(&home)
+        // under ~/.config, rootful units under /etc. ADR-0012: with a target
+        // user, the units are root-owned system paths read by that account's
+        // rootless manager, never written into its home.
+        let dirs = match &target {
+            Some(target) => QuadletDirs::target(&home, target.uid),
+            None if config.user_mode => QuadletDirs::user(&home),
+            None => QuadletDirs::system(&home),
         };
 
         // Each entry renders its own template file: the `container` verb
         // always, the `socket` verb only when socket activation is declared.
         let mut steps = Vec::new();
         for entry in &manifest.quadlets {
-            let mut item = entry.item(&dirs);
-            if let Some(target) = &target {
-                item.insert("owner".to_string(), target.owner());
-            }
+            let item = entry.item(&dirs);
             let mut values: BTreeMap<String, VerbValue> = BTreeMap::new();
             values.insert(
                 "container".to_string(),
@@ -142,6 +145,15 @@ socket = ["8080", "8443/tcp", "8443/udp"]
         );
         assert!(container.content.contains("ContainerName=traefik"));
         assert!(container.content.contains("NoNewPrivileges=true"));
+        // A socket-activated service must not be started at boot before its
+        // socket (the shipped app.unit no longer installs it at default.target).
+        assert!(
+            !container
+                .content
+                .lines()
+                .any(|line| line.trim() == "WantedBy=default.target"),
+            "a socket-activated service must not be installed at default.target"
+        );
     }
 
     #[test]
@@ -162,6 +174,12 @@ publish = ["9090:9090"]
         assert!(container.dest.ends_with("app.container"));
         assert!(container.content.contains("PublishPort=9090:9090"));
         assert!(!container.content.contains("[Socket]"));
+        assert!(
+            !container
+                .content
+                .lines()
+                .any(|line| line.trim() == "WantedBy=default.target")
+        );
     }
 
     #[test]
@@ -296,7 +314,7 @@ image = "docker.io/app@sha256:def"
     }
 
     #[test]
-    fn target_user_writes_into_its_home_and_chowns_the_units() {
+    fn target_user_writes_root_owned_system_units() {
         let module = QuadletModule;
         let manifest = manifest_with(
             r#"
@@ -315,16 +333,41 @@ socket = ["8443/tcp"]
 
         assert_eq!(plan.steps.len(), 2);
         let socket = write(&plan.steps[0]);
-        assert_eq!(socket.dest, "/root/.config/systemd/user/traefik.socket");
-        assert_eq!(socket.owner.as_deref(), Some("root:"));
+        assert_eq!(socket.dest, "/etc/systemd/user/traefik.socket");
+        assert_eq!(socket.owner, None);
         assert!(!socket.sudo);
 
         let container = write(&plan.steps[1]);
         assert_eq!(
             container.dest,
-            "/root/.config/containers/systemd/traefik.container"
+            "/etc/containers/systemd/users/0/traefik.container"
         );
-        assert_eq!(container.owner.as_deref(), Some("root:"));
+        assert_eq!(container.owner, None);
+    }
+
+    #[test]
+    fn manifest_target_user_wins_over_config_target_user() {
+        let module = QuadletModule;
+        let manifest = manifest_with(
+            r#"
+target_user = "root"
+
+[[quadlet]]
+name = "app"
+image = "docker.io/app@sha256:def"
+"#,
+        );
+        let config = Config {
+            target_user: Some("daemon".to_string()),
+            ..Config::default()
+        };
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        assert_eq!(
+            write(&plan.steps[0]).dest,
+            "/etc/containers/systemd/users/0/app.container"
+        );
+        assert_eq!(write(&plan.steps[0]).owner, None);
     }
 
     #[test]

@@ -28,12 +28,24 @@ fn main() -> Result<()> {
     match args.get(1).map(String::as_str) {
         Some("detect") => detect(&config),
         Some("plan") | Some("apply") => {
-            let (path, distro) = parse_target_args(&args[2..])?;
-            target(&args[1], &path, distro.as_deref(), &config)
+            let (paths, distro) = parse_target_args(&args[2..])?;
+            for path in &paths {
+                if paths.len() > 1 {
+                    println!("=== {path} ===");
+                }
+                target(&args[1], path, distro.as_deref(), &config)?;
+            }
+            Ok(())
         }
         Some("check") => {
-            let (path, distro) = parse_target_args(&args[2..])?;
-            check(&path, distro.as_deref(), &config)
+            let (paths, distro) = parse_target_args(&args[2..])?;
+            for path in &paths {
+                if paths.len() > 1 {
+                    println!("=== {path} ===");
+                }
+                check(path, distro.as_deref(), &config)?;
+            }
+            Ok(())
         }
         Some("help") | None => {
             print_help();
@@ -64,10 +76,12 @@ fn extract_config_arg(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>)>
     Ok((config, rest))
 }
 
-/// Parse the trailing arguments of `plan`/`apply`: a manifest path plus an
-/// optional `--distro <id>` override.
-fn parse_target_args(rest: &[String]) -> Result<(String, Option<String>)> {
-    let mut path = None;
+/// Parse the trailing arguments of `plan`/`apply`: one or more manifest paths
+/// plus an optional `--distro <id>` override. Several manifests are processed
+/// in order, each fully (plan then apply) before the next, so a later manifest
+/// sees the accounts an earlier one created.
+fn parse_target_args(rest: &[String]) -> Result<(Vec<String>, Option<String>)> {
+    let mut paths = Vec::new();
     let mut distro = None;
 
     let mut iter = rest.iter();
@@ -79,12 +93,14 @@ fn parse_target_args(rest: &[String]) -> Result<(String, Option<String>)> {
                     .ok_or_else(|| anyhow::anyhow!("--distro requires a value"))?;
                 distro = Some(value.clone());
             }
-            other => path = Some(other.to_string()),
+            other => paths.push(other.to_string()),
         }
     }
 
-    let path = path.ok_or_else(|| anyhow::anyhow!("missing <manifest.isetup> argument"))?;
-    Ok((path, distro))
+    if paths.is_empty() {
+        bail!("missing <manifest.isetup> argument");
+    }
+    Ok((paths, distro))
 }
 
 fn print_help() {
@@ -94,9 +110,9 @@ usage: infinity-setup <command>
 
 commands:
   detect                      print the detected distribution
-  plan <manifest.isetup>      print the commands a manifest would run
-  apply <manifest.isetup>     run the commands from a manifest
-  check <manifest.isetup>     validate the manifest and its templates, run nothing
+  plan <manifest.isetup>...   print the commands each manifest would run
+  apply <manifest.isetup>...  run the manifests in order
+  check <manifest.isetup>...  validate the manifests and their templates, run nothing
 
 options:
   --config <path>             config file (default: $XDG_CONFIG_HOME/infinity-setup/config.toml,
@@ -146,10 +162,10 @@ fn require_root() -> Result<()> {
 }
 
 fn target(command: &str, path: &str, distro: Option<&str>, config: &Config) -> Result<()> {
-    if command == "apply" && config.target_user.is_some() {
+    let manifest = manifest::load(Path::new(path))?;
+    if command == "apply" && (config.target_user.is_some() || manifest.target_user.is_some()) {
         require_root()?;
     }
-    let manifest = manifest::load(Path::new(path))?;
     let distro_id = match distro {
         Some(id) => id.to_string(),
         None => current_distro(config)?,
@@ -244,6 +260,25 @@ mod tests {
     #[test]
     fn extract_config_arg_requires_value() {
         assert!(extract_config_arg(&args(&["infinity-setup", "--config"])).is_err());
+    }
+
+    #[test]
+    fn parse_target_args_accepts_several_manifests() {
+        let (paths, distro) = parse_target_args(&args(&[
+            "--distro",
+            "fedora",
+            "bootstrap.isetup",
+            "apps.isetup",
+        ]))
+        .unwrap();
+        assert_eq!(paths, args(&["bootstrap.isetup", "apps.isetup"]));
+        assert_eq!(distro.as_deref(), Some("fedora"));
+    }
+
+    #[test]
+    fn parse_target_args_requires_at_least_one_manifest() {
+        assert!(parse_target_args(&args(&["--distro", "fedora"])).is_err());
+        assert!(parse_target_args(&[]).is_err());
     }
 
     #[test]

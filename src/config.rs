@@ -16,8 +16,9 @@ pub struct Config {
     /// Rootless mode (user units and quadlets, `systemctl --user`) when true;
     /// rootful mode (system dirs, commands under sudo) when false.
     pub user_mode: bool,
-    /// Account whose rootless session quadlet and systemd target (ADR-0012).
-    /// Resolved with `getent passwd` when a module needs it; `None` targets the
+    /// Machine default for the account whose rootless session quadlet and
+    /// systemd target (ADR-0012). The manifest's top-level `target_user` wins;
+    /// resolved with `getent passwd` when a module needs it. `None` targets the
     /// invoking user. Requires `user_mode = true`.
     pub target_user: Option<String>,
 }
