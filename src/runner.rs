@@ -54,6 +54,7 @@ fn run_simple(description: &str, sudo: bool, args: &[&str]) -> Result<()> {
         description: description.to_string(),
         command: args.join(" "),
         argv: args.iter().map(|s| (*s).to_string()).collect(),
+        shell: false,
         sudo,
         allowed_exit_codes: vec![],
     };
@@ -77,7 +78,7 @@ fn run_step(step: &Step) -> Result<()> {
 fn build_command(step: &Step) -> Result<Command> {
     let program = step.argv.first().context("step has no command to run")?;
 
-    if step.needs_shell() {
+    if step.shell {
         // Run through a shell so operators are interpreted:
         //   sh -c "<command>"          or          sudo sh -c "<command>"
         let mut cmd = if step.sudo {

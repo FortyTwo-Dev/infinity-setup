@@ -64,6 +64,16 @@ contracts are unchanged:
   default. This is what makes `start`/`end` optional without hardcoding the
   default in Rust.
 
+**Data never becomes shell source.** A command whose raw template contains a
+shell operator runs through `sh -c`, and that decision is taken from the raw
+template, never from the substituted text: a value containing `;` or `&&`
+cannot turn a plain `useradd` into a shell command. When a command does run
+through a shell, every substituted value is restricted to a conservative
+character set (letters, digits, spaces and `_ - . / : , = @ % +`); a value the
+shell would interpret is a hard error naming the verb and the field. This is a
+boundary guarantee, not semantic validation: it is what keeps a manifest value
+from injecting a root command through the `grep || usermod` guard.
+
 **3. Shipped contract** (`templates/users/`), one template file for the four
 supported distributions (`useradd`, `usermod`, `groupadd`, `groupdel` and
 `loginctl` are shadow-utils/logind everywhere):
@@ -80,31 +90,47 @@ supported distributions (`useradd`, `usermod`, `groupadd`, `groupdel` and
 | `user-chown` | `name`, `home` | `chown -R @{name}: @{home}` | |
 | `user-shell` | `name`, `shell` | `usermod -s @{shell} @{name}` | |
 | `user-groups` | `name`, `groups` | `usermod -aG @{groups} @{name}` | |
-| `user-subuid` | `name`, `start`, `end` | `grep -q '^@{name}:' /etc/subuid \|\| usermod --add-subuids @{start}-@{end} @{name}` | |
-| `user-subgid` | `name`, `start`, `end` | `grep -q '^@{name}:' /etc/subgid \|\| usermod --add-subgids @{start}-@{end} @{name}` | |
+| `user-lock` | `name` | `usermod -L @{name}` | |
+| `user-subuid` | `name`, `start`, `end` | `{ test -e /etc/subuid \|\| touch /etc/subuid; } && { cut -d: -f1 /etc/subuid \| grep -qxF -- '@{name}' \|\| usermod --add-subuids @{start}-@{end} @{name}; }` | |
+| `user-subgid` | `name`, `start`, `end` | `{ test -e /etc/subgid \|\| touch /etc/subgid; } && { cut -d: -f1 /etc/subgid \| grep -qxF -- '@{name}' \|\| usermod --add-subgids @{start}-@{end} @{name}; }` | |
 | `user-linger` | `name` | `loginctl enable-linger @{name}` | |
 | `user-linger-disable` | `name` | `loginctl disable-linger @{name}` | |
+| `user-terminate` | `name` | `loginctl terminate-user @{name}` | |
 | `user-remove` | `name` | `userdel -r @{name}` | 6 |
+| `user-remove-keep-home` | `name` | `userdel @{name}` | 6 |
 | `group-remove` | `name` | `groupdel @{name}` | 6 |
 
 `order = ["group", "user", "user-system", "group-gid", "user-uid",
-"user-gid", "user-home", "user-shell", "user-groups", "user-subuid",
-"user-subgid", "user-linger", "user-linger-disable", "user-remove",
-"group-remove"]`: creations first, attribute corrections next, subordinate
-IDs and lingering, removals last (never lock the machine mid-run). Every verb
-is `strict = true`; `user-subuid` and `user-subgid` declare
-`defaults.start = "100000"` and `defaults.end = "165535"`.
+"user-gid", "user-home", "user-chown", "user-shell", "user-groups",
+"user-lock", "user-subuid", "user-subgid", "user-linger",
+"user-linger-disable", "user-terminate", "user-remove",
+"user-remove-keep-home", "group-remove"]`: creations first, attribute
+corrections next, subordinate IDs and lingering, then session termination and
+removal (never lock the machine mid-run). Every verb is `strict = true`;
+`user-subuid` and `user-subgid` declare `defaults.start = "100000"` and
+`defaults.end = "165535"`.
 
 `user` and `user-system` create the private group with `-U`; a manifest must
 not also declare a same-name `[[users.group]]` entry (the `groupadd` would
 collide). An explicit gid is corrected afterwards with `group-gid` and
 `user-gid`.
 
-`user-subuid` and `user-subgid` only add a range when the account has none.
-A range already assigned by `useradd` (the Fedora default) is never rewritten:
-the tool guarantees "this account has subordinate IDs", not an exact range.
+`user-subuid` and `user-subgid` create the subordinate ID file when it is
+absent (a fresh Arch image may not ship it), match the account name literally
+(`cut -d: -f1 | grep -qxF`) so a name containing `.` cannot match another
+account, and only add a range when the account has none. A range already
+assigned by `useradd` (the Fedora default) is never rewritten: the tool
+guarantees "this account has subordinate IDs", not an exact range.
 `defaults` applies per field: an item that provides only `start` leaves `end`
 at its default, and vice versa.
+
+`user-terminate` ends the account's sessions and user manager before removal:
+`userdel` refuses to delete a login that is still in use, and a lingering
+rootless manager or a running container keeps it alive. `user-remove` deletes
+the home; `user-remove-keep-home` keeps it, for an uninstall that preserves
+keys and state. `user-lock` locks the password of an account that already
+exists: `user-system` returns 9 on an existing login and leaves its password
+untouched, so a second run must lock it explicitly.
 
 **4. List values become items keyed `name`.** `group = ["docker"]` is a list
 whose entries become items `{name = "docker"}`, one command per entry — a
@@ -118,6 +144,8 @@ as a parameter (`value` for firewalld, `name` for users).
   and the verb names and kinds, in `TemplateSet::validate_values`. The numeric
   value of `uid`, `gid`, `start` and `end`, the coherence of a `start`/`end`
   range, and the syntax of a login, a group or a shell are **not** validated.
+  The shell-safety check above is the one exception: it does not judge what a
+  value means, only that it can never become shell source.
 - A malformed value fails at `apply`, loudly, in the command (`usermod`
   rejects it); `check` catches a *missing* field through `strict`. Writing a
   manifest that works is the manifest author's job, by design: the project
@@ -155,6 +183,9 @@ the account, asserting each state with `getent`, `id`, `grep /etc/subuid` and
 - **Trade-offs**: a malformed id or an incoherent `start`/`end` range is only
   caught at `apply`, not at `check`; the engine does not police manifest
   values by design. The cost of that freedom is a later, less precise error.
+  A value substituted into a shell command is restricted to a conservative
+  character set, so a path containing a quote, a `$` or a glob is rejected
+  there, while a plain command is unaffected.
 
 ## Deferred
 

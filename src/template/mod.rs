@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::plan::{PlanStep, Step};
+use crate::plan::{PlanStep, Step, needs_shell};
 use crate::template::contract::{Contract, DistroSpec, VerbKind, VerbSpec};
 use crate::template::verbs::{Verb, parse};
 
@@ -204,6 +204,7 @@ fn steps_for_verb(
             description: description.clone(),
             command,
             argv,
+            shell: needs_shell(&verb.command),
             sudo: verb.sudo,
             allowed_exit_codes: verb.exit_codes.clone(),
         })
@@ -247,6 +248,22 @@ fn render_command(
     command: &str,
     subs: &BTreeMap<String, String>,
 ) -> Result<Option<String>> {
+    // A command that runs through `sh -c` (the raw template contains an
+    // operator) turns every substituted value into shell source. A value is
+    // data, so it must not be able to introduce a command, a redirection or a
+    // substitution: reject anything the shell would interpret. The shell
+    // decision itself comes from the raw template, never from the value
+    // (`Step::shell`), so a plain verb cannot be turned into a shell command
+    // by a value containing an operator.
+    if needs_shell(command) {
+        for (key, value) in subs {
+            if !is_safe_shell_value(value) {
+                bail!(
+                    "verb `{name}` in `{template}`: item field `{key}` contains characters unsafe in a shell command: `{value}`"
+                );
+            }
+        }
+    }
     if spec.strict {
         substitute_text(command, subs)
             .map(Some)
@@ -254,6 +271,19 @@ fn render_command(
     } else {
         Ok(substitute(command, subs))
     }
+}
+
+/// Whether a substituted value may appear in a command executed through a
+/// shell: ASCII letters, digits, spaces and the punctuation that plain words,
+/// paths, ids, comma lists and the space-joined package list use. Everything
+/// the shell would interpret (quotes, `$`, backticks, `;`, `&`, `|`, `<`, `>`,
+/// `\`, globs, braces, parentheses, newlines) is rejected.
+fn is_safe_shell_value(value: &str) -> bool {
+    value.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || c == ' '
+            || matches!(c, '_' | '-' | '.' | '/' | ':' | ',' | '=' | '@' | '%' | '+')
+    })
 }
 
 /// Merge the contract defaults into one item: a field provided by the manifest
@@ -757,6 +787,159 @@ mod tests {
         assert!(msg.contains("unknown placeholder @{end}"), "got: {msg}");
         assert!(msg.contains("user-subuid"), "got: {msg}");
         assert!(msg.contains("users.sh"), "got: {msg}");
+    }
+
+    #[test]
+    fn defaults_fill_only_the_missing_field() {
+        let set = strict_set();
+        let distro = set.distro("fedora").unwrap();
+
+        for (item, expected) in [
+            (
+                BTreeMap::from([
+                    ("name".to_string(), "appmgr".to_string()),
+                    ("start".to_string(), "200000".to_string()),
+                ]),
+                "200000-165535",
+            ),
+            (
+                BTreeMap::from([
+                    ("name".to_string(), "appmgr".to_string()),
+                    ("end".to_string(), "265535".to_string()),
+                ]),
+                "100000-265535",
+            ),
+        ] {
+            let values =
+                BTreeMap::from([("user-subuid".to_string(), VerbValue::Items(vec![item]))]);
+            let steps = set.steps_for(distro, &values).unwrap();
+            assert_eq!(
+                cmd(&steps[0]).argv,
+                vec!["usermod", "--add-subuids", expected, "appmgr"]
+            );
+        }
+    }
+
+    #[test]
+    fn strict_verb_errors_on_unclosed_placeholder() {
+        let mut set = strict_set();
+        set.templates
+            .get_mut("users.sh")
+            .unwrap()
+            .get_mut("user-subuid")
+            .unwrap()
+            .command = "echo @{name".into();
+        let distro = set.distro("fedora").unwrap();
+        let err = set.steps_for(distro, &strict_values()).unwrap_err();
+        assert!(err.to_string().contains("unclosed `@{`"), "got: {err}");
+    }
+
+    fn plain_set() -> TemplateSet {
+        let contract = contract::parse(
+            "name = \"users\"\norder = [\"user\"]\n\n\
+             [[distros]]\nid = \"fedora\"\nmanager = \"shadow-utils\"\ntemplate = \"users.sh\"\ndetect = [\"fedora\"]\n\n\
+             [verbs.user]\nkind = \"list\"\nstrict = true\n",
+        )
+        .unwrap();
+        let mut verbs = BTreeMap::new();
+        verbs.insert(
+            "user".to_string(),
+            Verb {
+                name: "user".into(),
+                description: None,
+                sudo: true,
+                exit_codes: vec![],
+                command: "useradd -m -U @{name}".into(),
+                dest: None,
+                body: "useradd -m -U @{name}".into(),
+            },
+        );
+        let mut templates = BTreeMap::new();
+        templates.insert("users.sh".to_string(), verbs);
+        TemplateSet {
+            contract,
+            templates,
+        }
+    }
+
+    #[test]
+    fn shell_command_rejects_an_unsafe_item_value() {
+        let mut set = strict_set();
+        set.templates
+            .get_mut("users.sh")
+            .unwrap()
+            .get_mut("user-subuid")
+            .unwrap()
+            .command =
+            "test -e /etc/subuid || usermod --add-subuids @{start}-@{end} @{name}".into();
+        let item = BTreeMap::from([
+            ("name".to_string(), "appmgr".to_string()),
+            ("start".to_string(), "100000".to_string()),
+            ("end".to_string(), "165535; touch /tmp/pwned".to_string()),
+        ]);
+        let values = BTreeMap::from([("user-subuid".to_string(), VerbValue::Items(vec![item]))]);
+        let distro = set.distro("fedora").unwrap();
+        let err = set.steps_for(distro, &values).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("unsafe in a shell command"), "got: {msg}");
+        assert!(msg.contains("`end`"), "got: {msg}");
+    }
+
+    #[test]
+    fn plain_command_keeps_an_operator_value_out_of_shell() {
+        let set = plain_set();
+        let item = BTreeMap::from([("name".to_string(), "appmgr; touch /tmp/pwned".to_string())]);
+        let values = BTreeMap::from([("user".to_string(), VerbValue::Items(vec![item]))]);
+        let distro = set.distro("fedora").unwrap();
+        let steps = set.steps_for(distro, &values).unwrap();
+
+        let step = cmd(&steps[0]);
+        assert!(!step.shell, "a plain template must not run through a shell");
+        assert!(
+            step.argv.contains(&"appmgr;".to_string()),
+            "the value must stay one argument: {:?}",
+            step.argv
+        );
+    }
+
+    #[test]
+    fn template_defaults_fill_body_dest_and_description() {
+        let mut set = template_set();
+        {
+            let spec = set.contract.verbs.get_mut("container").unwrap();
+            spec.defaults.insert(
+                "image".to_string(),
+                "docker.io/default@sha256:def".to_string(),
+            );
+            spec.defaults
+                .insert("home".to_string(), "/home/default".to_string());
+        }
+        set.templates
+            .get_mut("app.unit")
+            .unwrap()
+            .get_mut("container")
+            .unwrap()
+            .description = Some("Container @{image}".into());
+
+        let mut item = quadlet_item();
+        item.remove("image");
+        item.remove("home");
+        let values = BTreeMap::from([("container".to_string(), VerbValue::Items(vec![item]))]);
+        let steps = set.steps_for_in("app.unit", &values).unwrap();
+
+        let PlanStep::Write(write) = &steps[0] else {
+            panic!("expected a write step")
+        };
+        assert!(
+            write.content.contains("Image=docker.io/default@sha256:def"),
+            "got: {}",
+            write.content
+        );
+        assert_eq!(
+            write.dest,
+            "/home/default/.config/containers/systemd/traefik.container"
+        );
+        assert_eq!(write.description, "Container docker.io/default@sha256:def");
     }
 
     fn template_set() -> TemplateSet {

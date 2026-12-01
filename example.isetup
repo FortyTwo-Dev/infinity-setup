@@ -39,6 +39,11 @@ tmp_dir = "/tmp/isetup"
 # name = "appmgr"
 # home = "/home/appmgr"
 #
+# # useradd already creates the login locked; this converges an account that
+# # already existed with a password.
+# [[users.user-lock]]
+# name = "appmgr"
+#
 # [[users.user-subuid]]
 # name = "appmgr"
 #
@@ -46,6 +51,14 @@ tmp_dir = "/tmp/isetup"
 # name = "appmgr"
 #
 # [[users.user-linger]]
+# name = "appmgr"
+#
+# # Removal: end the sessions and the user manager first, then drop the login.
+# # `user-remove` also deletes the home; use `user-remove-keep-home` to keep it.
+# [[users.user-terminate]]
+# name = "appmgr"
+#
+# [[users.user-remove]]
 # name = "appmgr"
 
 # Files to download. `name` makes the entry referenceable as

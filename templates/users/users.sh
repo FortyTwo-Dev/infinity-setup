@@ -57,15 +57,20 @@ usermod -s @{shell} @{name}
 # @requires: sudo
 usermod -aG @{groups} @{name}
 
+# @verb: user-lock
+# @description: Lock the login password
+# @requires: sudo
+usermod -L @{name}
+
 # @verb: user-subuid
 # @description: Assign subordinate UID ranges
 # @requires: sudo
-grep -q '^@{name}:' /etc/subuid || usermod --add-subuids @{start}-@{end} @{name}
+{ test -e /etc/subuid || touch /etc/subuid; } && { cut -d: -f1 /etc/subuid | grep -qxF -- '@{name}' || usermod --add-subuids @{start}-@{end} @{name}; }
 
 # @verb: user-subgid
 # @description: Assign subordinate GID ranges
 # @requires: sudo
-grep -q '^@{name}:' /etc/subgid || usermod --add-subgids @{start}-@{end} @{name}
+{ test -e /etc/subgid || touch /etc/subgid; } && { cut -d: -f1 /etc/subgid | grep -qxF -- '@{name}' || usermod --add-subgids @{start}-@{end} @{name}; }
 
 # @verb: user-linger
 # @description: Enable lingering so the user manager starts at boot
@@ -77,11 +82,22 @@ loginctl enable-linger @{name}
 # @requires: sudo
 loginctl disable-linger @{name}
 
+# @verb: user-terminate
+# @description: Terminate the user's sessions and user manager
+# @requires: sudo
+loginctl terminate-user @{name}
+
 # @verb: user-remove
 # @description: Remove a login and its home
 # @requires: sudo
 # @exit-codes: 6
 userdel -r @{name}
+
+# @verb: user-remove-keep-home
+# @description: Remove a login and keep its home
+# @requires: sudo
+# @exit-codes: 6
+userdel @{name}
 
 # @verb: group-remove
 # @description: Remove a group

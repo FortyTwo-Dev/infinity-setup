@@ -1,5 +1,5 @@
 name = "users"
-order = ["group", "user", "user-system", "group-gid", "user-uid", "user-gid", "user-home", "user-chown", "user-shell", "user-groups", "user-subuid", "user-subgid", "user-linger", "user-linger-disable", "user-remove", "group-remove"]
+order = ["group", "user", "user-system", "group-gid", "user-uid", "user-gid", "user-home", "user-chown", "user-shell", "user-groups", "user-lock", "user-subuid", "user-subgid", "user-linger", "user-linger-disable", "user-terminate", "user-remove", "user-remove-keep-home", "group-remove"]
 
 [[distros]]
 id = "fedora"
@@ -65,6 +65,10 @@ strict = true
 kind = "list"
 strict = true
 
+[verbs.user-lock]
+kind = "list"
+strict = true
+
 [verbs.user-subuid]
 kind = "list"
 strict = true
@@ -89,7 +93,15 @@ strict = true
 kind = "list"
 strict = true
 
+[verbs.user-terminate]
+kind = "list"
+strict = true
+
 [verbs.user-remove]
+kind = "list"
+strict = true
+
+[verbs.user-remove-keep-home]
 kind = "list"
 strict = true
 

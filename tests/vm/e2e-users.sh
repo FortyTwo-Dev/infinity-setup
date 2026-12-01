@@ -76,6 +76,9 @@ shell = "$USER_SHELL"
 name = "$USER_NAME"
 groups = "$GROUP_NAME"
 
+[[users.user-lock]]
+name = "$USER_NAME"
+
 # start/end omitted on purpose: the contract defaults (100000-165535) apply.
 [[users.user-subuid]]
 name = "$USER_NAME"
@@ -102,6 +105,14 @@ ACTUAL_UID=$(printf '%s\n' "$PASSWD_LINE" | cut -d: -f3)
 [ "$ACTUAL_UID" = "$USER_UID" ] || fail "uid is $ACTUAL_UID, expected $USER_UID"
 ACTUAL_SHELL=$(printf '%s\n' "$PASSWD_LINE" | cut -d: -f7)
 [ "$ACTUAL_SHELL" = "$USER_SHELL" ] || fail "shell is $ACTUAL_SHELL, expected $USER_SHELL"
+
+# The password is locked (a fresh login is created locked; user-lock converges
+# an account that already existed).
+PASSWD_STATUS=$(sudo passwd -S "$USER_NAME" | cut -d' ' -f2)
+case "$PASSWD_STATUS" in
+  L | LK) ;;
+  *) fail "password status is $PASSWD_STATUS, expected L or LK" ;;
+esac
 
 # The supplementary group is attached.
 id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$GROUP_NAME" \
@@ -153,6 +164,9 @@ cat > "$WORK/users-remove.isetup" <<EOF
 [users]
 
 [[users.user-linger-disable]]
+name = "$USER_NAME"
+
+[[users.user-terminate]]
 name = "$USER_NAME"
 
 [[users.user-remove]]
