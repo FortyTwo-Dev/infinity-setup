@@ -1,0 +1,35 @@
+name = "systemd"
+order = ["reload", "start", "restart"]
+
+[[distros]]
+id = "fedora"
+manager = "systemd"
+template = "system.sh"
+detect = ["fedora"]
+
+[[distros]]
+id = "debian"
+manager = "systemd"
+template = "system.sh"
+detect = ["debian"]
+
+[[distros]]
+id = "ubuntu"
+manager = "systemd"
+template = "system.sh"
+detect = ["ubuntu"]
+
+[[distros]]
+id = "arch"
+manager = "systemd"
+template = "system.sh"
+detect = ["arch"]
+
+[verbs.reload]
+kind = "flag"
+
+[verbs.start]
+kind = "list"
+
+[verbs.restart]
+kind = "list"

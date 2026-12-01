@@ -86,6 +86,32 @@ pub struct QuadletEntry {
     pub env_file: Vec<String>,
 }
 
+/// The `[systemd]` section: units to start/restart and whether to reload the
+/// manager first. Unit names are stored with `{...}` references resolved at
+/// parse time.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SystemdSpec {
+    pub reload: bool,
+    pub start: Vec<String>,
+    pub restart: Vec<String>,
+}
+
+/// One `[[firewalld.forward]]` entry: a permanent forward port
+/// `port/proto -> to_port`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardPort {
+    pub port: u16,
+    pub proto: String,
+    pub to_port: u16,
+}
+
+/// The `[firewalld]` section: permanent forward ports plus a reload flag.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FirewalldSpec {
+    pub reload: bool,
+    pub forward: Vec<ForwardPort>,
+}
+
 /// Target directories of the quadlet module, per mode (ADR-0006): rootless
 /// writes the units under the user's home, rootful under `/etc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +238,24 @@ fn validate_quadlet(name: &str, image: &str, socket: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Validate a raw firewalld forward entry: ports in 1..=65535, proto tcp|udp.
+fn validate_forward(f: &RawForward) -> Result<()> {
+    if f.port == 0 || f.to_port == 0 {
+        bail!(
+            "firewalld forward ports must be in 1..=65535, got port={} to_port={}",
+            f.port,
+            f.to_port
+        );
+    }
+    if !matches!(f.proto.as_str(), "tcp" | "udp") {
+        bail!(
+            "firewalld forward proto must be tcp or udp, got `{}`",
+            f.proto
+        );
+    }
+    Ok(())
+}
+
 /// Archive format detected for an extract entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
@@ -276,6 +320,10 @@ pub struct Manifest {
     pub files: Vec<FileEntry>,
     /// Quadlet entries from `[[quadlet]]` tables.
     pub quadlets: Vec<QuadletEntry>,
+    /// The `[systemd]` section.
+    pub systemd: SystemdSpec,
+    /// The `[firewalld]` section (with its `[[firewalld.forward]]` entries).
+    pub firewalld: FirewalldSpec,
     /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
     /// or `download[0].dest` pointing at the resolved `dest` of a download.
     pub refs: BTreeMap<String, String>,
@@ -295,6 +343,10 @@ struct RawManifest {
     file: Vec<RawFile>,
     #[serde(default)]
     quadlet: Vec<RawQuadlet>,
+    #[serde(default)]
+    systemd: RawSystemd,
+    #[serde(default)]
+    firewalld: RawFirewalld,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -335,6 +387,31 @@ struct RawQuadlet {
     volume: Vec<String>,
     #[serde(default)]
     env_file: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RawSystemd {
+    #[serde(default)]
+    reload: Option<bool>,
+    #[serde(default)]
+    start: Option<Vec<String>>,
+    #[serde(default)]
+    restart: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RawFirewalld {
+    #[serde(default)]
+    reload: Option<bool>,
+    #[serde(default)]
+    forward: Vec<RawForward>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawForward {
+    port: u16,
+    proto: String,
+    to_port: u16,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -388,6 +465,8 @@ pub fn parse(content: &str) -> Result<Manifest> {
         extracts: Vec::new(),
         files: Vec::new(),
         quadlets: Vec::new(),
+        systemd: SystemdSpec::default(),
+        firewalld: FirewalldSpec::default(),
         refs: BTreeMap::new(),
     };
 
@@ -467,6 +546,27 @@ pub fn parse(content: &str) -> Result<Manifest> {
         });
     }
 
+    // The systemd and firewalld sections resolve last as well: their unit
+    // names may reference variables or download dests.
+    let systemd = SystemdSpec {
+        reload: raw.systemd.reload.unwrap_or(false),
+        start: resolve_list(&stencil, &raw.systemd.start.unwrap_or_default())?,
+        restart: resolve_list(&stencil, &raw.systemd.restart.unwrap_or_default())?,
+    };
+    let mut forward = Vec::new();
+    for f in &raw.firewalld.forward {
+        validate_forward(f)?;
+        forward.push(ForwardPort {
+            port: f.port,
+            proto: f.proto.clone(),
+            to_port: f.to_port,
+        });
+    }
+    let firewalld = FirewalldSpec {
+        reload: raw.firewalld.reload.unwrap_or(false),
+        forward,
+    };
+
     Ok(Manifest {
         packages: base,
         per_distro,
@@ -475,6 +575,8 @@ pub fn parse(content: &str) -> Result<Manifest> {
         extracts,
         files,
         quadlets,
+        systemd,
+        firewalld,
         refs,
     })
 }
@@ -625,6 +727,44 @@ impl PackagesSpec {
         values.insert("install".to_string(), VerbValue::List(self.install.clone()));
         values.insert("remove".to_string(), VerbValue::List(self.remove.clone()));
         values.insert("autoremove".to_string(), VerbValue::Flag(self.autoremove));
+        values
+    }
+}
+
+impl SystemdSpec {
+    /// Express the spec as verb values, keyed by verb name (`reload`, `start`,
+    /// `restart`), ready to be handed to a `TemplateSet`.
+    pub fn verb_values(&self) -> BTreeMap<String, VerbValue> {
+        let mut values = BTreeMap::new();
+        values.insert("reload".to_string(), VerbValue::Flag(self.reload));
+        values.insert("start".to_string(), VerbValue::List(self.start.clone()));
+        values.insert("restart".to_string(), VerbValue::List(self.restart.clone()));
+        values
+    }
+}
+
+impl ForwardPort {
+    /// The template item for this entry: the `{port}`, `{proto}` and
+    /// `{to_port}` placeholders of the `forward` verb.
+    pub fn item(&self) -> BTreeMap<String, String> {
+        let mut item = BTreeMap::new();
+        item.insert("port".to_string(), self.port.to_string());
+        item.insert("proto".to_string(), self.proto.clone());
+        item.insert("to_port".to_string(), self.to_port.to_string());
+        item
+    }
+}
+
+impl FirewalldSpec {
+    /// Express the spec as verb values, keyed by verb name: `forward` is one
+    /// item per `[[firewalld.forward]]` entry, `reload` a flag.
+    pub fn verb_values(&self) -> BTreeMap<String, VerbValue> {
+        let mut values = BTreeMap::new();
+        values.insert("reload".to_string(), VerbValue::Flag(self.reload));
+        values.insert(
+            "forward".to_string(),
+            VerbValue::Items(self.forward.iter().map(|f| f.item()).collect()),
+        );
         values
     }
 }
@@ -1229,5 +1369,155 @@ env_file = ["/etc/traefik.env"]
         let user = QuadletDirs::user("/home/u");
         assert_eq!(user.systemd_dir, "/home/u/.config/systemd/user");
         assert_eq!(user.quadlet_dir, "/home/u/.config/containers/systemd");
+    }
+
+    #[test]
+    fn parses_systemd_section() {
+        let content = r#"
+[systemd]
+reload = true
+start = ["traefik.socket", "foo.service"]
+restart = ["bar.service"]
+"#;
+        let manifest = parse(content).unwrap();
+        assert!(manifest.systemd.reload);
+        assert_eq!(
+            manifest.systemd.start,
+            vec!["traefik.socket", "foo.service"]
+        );
+        assert_eq!(manifest.systemd.restart, vec!["bar.service"]);
+    }
+
+    #[test]
+    fn empty_manifest_has_empty_systemd_and_firewalld() {
+        let manifest = parse("").unwrap();
+        assert_eq!(manifest.systemd, SystemdSpec::default());
+        assert_eq!(manifest.firewalld, FirewalldSpec::default());
+    }
+
+    #[test]
+    fn systemd_unit_names_resolve_references() {
+        let content = r#"
+[variable]
+svc = "traefik"
+
+[systemd]
+start = ["{variable.svc}.socket"]
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.systemd.start, vec!["traefik.socket"]);
+    }
+
+    #[test]
+    fn systemd_unknown_reference_errors() {
+        let content = "[systemd]\nstart = [\"{variable.nope}.socket\"]\n";
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn systemd_verb_values() {
+        let spec = SystemdSpec {
+            reload: true,
+            start: vec!["a.socket".to_string()],
+            restart: vec![],
+        };
+        let values = spec.verb_values();
+        assert!(matches!(values["reload"], VerbValue::Flag(true)));
+        assert!(
+            matches!(&values["start"], VerbValue::List(list) if list == &vec!["a.socket".to_string()])
+        );
+        assert!(matches!(&values["restart"], VerbValue::List(list) if list.is_empty()));
+    }
+
+    #[test]
+    fn parses_firewalld_section_with_forward_entries() {
+        let content = r#"
+[firewalld]
+reload = true
+
+[[firewalld.forward]]
+port = 443
+proto = "tcp"
+to_port = 8443
+
+[[firewalld.forward]]
+port = 443
+proto = "udp"
+to_port = 8443
+
+[[firewalld.forward]]
+port = 80
+proto = "tcp"
+to_port = 8080
+"#;
+        let manifest = parse(content).unwrap();
+        assert!(manifest.firewalld.reload);
+        assert_eq!(manifest.firewalld.forward.len(), 3);
+        assert_eq!(
+            manifest.firewalld.forward[0],
+            ForwardPort {
+                port: 443,
+                proto: "tcp".to_string(),
+                to_port: 8443,
+            }
+        );
+        assert_eq!(manifest.firewalld.forward[1].proto, "udp");
+        assert_eq!(manifest.firewalld.forward[2].to_port, 8080);
+    }
+
+    #[test]
+    fn firewalld_forward_invalid_proto_errors() {
+        let content = "[[firewalld.forward]]\nport = 443\nproto = \"sctp\"\nto_port = 8443\n";
+        let err = parse(content).unwrap_err();
+        assert!(err.to_string().contains("tcp or udp"), "got: {err}");
+    }
+
+    #[test]
+    fn firewalld_forward_zero_port_errors() {
+        for (port, to_port) in [(0, 8443), (443, 0)] {
+            let content = format!(
+                "[[firewalld.forward]]\nport = {port}\nproto = \"tcp\"\nto_port = {to_port}\n"
+            );
+            assert!(
+                parse(&content).is_err(),
+                "port={port} to_port={to_port} must fail"
+            );
+        }
+    }
+
+    #[test]
+    fn firewalld_forward_missing_field_errors() {
+        let content = "[[firewalld.forward]]\nport = 443\nproto = \"tcp\"\n";
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn firewalld_verb_values_items_per_forward_entry() {
+        let spec = FirewalldSpec {
+            reload: true,
+            forward: vec![
+                ForwardPort {
+                    port: 443,
+                    proto: "tcp".to_string(),
+                    to_port: 8443,
+                },
+                ForwardPort {
+                    port: 80,
+                    proto: "udp".to_string(),
+                    to_port: 8080,
+                },
+            ],
+        };
+        let values = spec.verb_values();
+        assert!(matches!(values["reload"], VerbValue::Flag(true)));
+        let VerbValue::Items(items) = &values["forward"] else {
+            panic!("expected items")
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["port"], "443");
+        assert_eq!(items[0]["proto"], "tcp");
+        assert_eq!(items[0]["to_port"], "8443");
+        assert_eq!(items[1]["port"], "80");
+        assert_eq!(items[1]["to_port"], "8080");
     }
 }
