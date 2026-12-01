@@ -9,8 +9,8 @@ systemctl --user daemon-reload
 
 # @verb: start
 # @description: Start user units
-systemctl --user start {packages}
+systemctl --user start @{packages}
 
 # @verb: restart
 # @description: Restart user units
-systemctl --user restart {packages}
+systemctl --user restart @{packages}

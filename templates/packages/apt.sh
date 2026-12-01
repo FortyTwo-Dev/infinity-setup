@@ -15,12 +15,12 @@ apt-get upgrade -y
 # @verb: install
 # @description: Install packages
 # @requires: sudo
-apt-get install -y {packages}
+apt-get install -y @{packages}
 
 # @verb: remove
 # @description: Remove packages
 # @requires: sudo
-apt-get remove -y {packages}
+apt-get remove -y @{packages}
 
 # @verb: autoremove
 # @description: Remove unused dependencies

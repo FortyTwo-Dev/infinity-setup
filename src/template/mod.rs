@@ -16,7 +16,7 @@ pub enum VerbValue {
     Flag(bool),
     List(Vec<String>),
     /// One item per entry, each item carrying named fields used as
-    /// placeholders in the template (e.g. `{url}`, `{dest}`, `{sha256}`).
+    /// placeholders in the template (e.g. `@{url}`, `@{dest}`, `@@{sha256}`).
     Items(Vec<BTreeMap<String, String>>),
 }
 
@@ -122,8 +122,8 @@ impl TemplateSet {
 }
 
 /// Build the steps for one verb. A `List` value yields a single step whose
-/// `{packages}` placeholder expands to the whole list; an `Items` value yields
-/// one step per item, each item's fields substituting the `{placeholders}`.
+/// `@{packages}` placeholder expands to the whole list; an `Items` value yields
+/// one step per item, each item's fields substituting the `@{placeholders}`.
 fn steps_for_verb(
     name: &str,
     template: &str,
@@ -212,21 +212,22 @@ fn render_template(
     Ok(steps)
 }
 
-/// Substitute each `{key}` placeholder in `text` with the matching value of
-/// `subs`, wherever it appears (not only as a whole word). Errors on an
-/// unclosed `{` or an unknown placeholder, naming the key.
+/// Substitute each `@{key}` placeholder in `text` with the matching value of
+/// `subs`, wherever it appears (not only as a whole word). Literal `{` and
+/// `}` are ordinary characters. Errors on an unclosed `@{` or an unknown
+/// placeholder, naming the key.
 pub fn substitute_text(text: &str, subs: &BTreeMap<String, String>) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find('{') {
+    while let Some(start) = rest.find("@{") {
         out.push_str(&rest[..start]);
         let Some(close) = rest[start..].find('}') else {
-            bail!("unclosed `{{` in template text: {text}");
+            bail!("unclosed `@{{` in template text: {text}");
         };
-        let key = &rest[start + 1..start + close];
+        let key = &rest[start + 2..start + close];
         let value = subs
             .get(key)
-            .ok_or_else(|| anyhow!("unknown placeholder {{{key}}}"))?;
+            .ok_or_else(|| anyhow!("unknown placeholder @{{{key}}}"))?;
         out.push_str(value);
         rest = &rest[start + close + 1..];
     }
@@ -242,21 +243,23 @@ fn load_verbs(dir: &Path, name: &str) -> Result<BTreeMap<String, Verb>> {
     parse(&content)
 }
 
-/// Substitute each `{key}` placeholder in `command` with the matching value of
-/// `subs`, wherever it appears inside a word (whole-word `{packages}` as well as
-/// inline `--add-forward-port=port={port}:proto={proto}`). Returns `None` when
-/// a placeholder has no matching key (the step is then skipped).
+/// Substitute each `@{key}` placeholder in `command` with the matching value
+/// of `subs`, wherever it appears inside a word (whole-word `@{packages}` as
+/// well as inline `--add-forward-port=port=@{port}:proto=@{proto}`). Literal
+/// `{` and `}` are ordinary characters. Returns `None` when a placeholder has
+/// no matching key (the step is then skipped); an unclosed `@{` is kept
+/// literally, mirroring the strict mode's hard error.
 fn substitute(command: &str, subs: &BTreeMap<String, String>) -> Option<String> {
     let mut out = String::with_capacity(command.len());
     let mut rest = command;
-    while let Some(start) = rest.find('{') {
+    while let Some(start) = rest.find("@{") {
         out.push_str(&rest[..start]);
         let Some(close) = rest[start..].find('}') else {
-            // Unclosed `{`: keep the rest of the command literally.
+            // Unclosed `@{`: keep the rest of the command literally.
             out.push_str(&rest[start..]);
             return Some(out);
         };
-        let key = &rest[start + 1..start + close];
+        let key = &rest[start + 2..start + close];
         out.push_str(subs.get(key)?);
         rest = &rest[start + close + 1..];
     }
@@ -291,9 +294,9 @@ mod tests {
                 description: None,
                 sudo: true,
                 exit_codes: vec![],
-                command: "dnf install -y {packages}".into(),
+                command: "dnf install -y @{packages}".into(),
                 dest: None,
-                body: "dnf install -y {packages}".into(),
+                body: "dnf install -y @{packages}".into(),
             },
         );
         verbs.insert(
@@ -383,7 +386,7 @@ mod tests {
         let mut subs = BTreeMap::new();
         subs.insert("packages".to_string(), "git curl".to_string());
         assert_eq!(
-            substitute("dnf install -y {packages}", &subs),
+            substitute("dnf install -y @{packages}", &subs),
             Some("dnf install -y git curl".to_string())
         );
         assert_eq!(
@@ -398,7 +401,7 @@ mod tests {
         item.insert("url".to_string(), "https://example.com/f".to_string());
         item.insert("dest".to_string(), "/tmp/f".to_string());
         assert_eq!(
-            substitute("curl -fSL -o {dest} {url}", &item),
+            substitute("curl -fSL -o @{dest} @{url}", &item),
             Some("curl -fSL -o /tmp/f https://example.com/f".to_string())
         );
     }
@@ -411,7 +414,7 @@ mod tests {
         item.insert("to_port".to_string(), "8443".to_string());
         assert_eq!(
             substitute(
-                "firewall-cmd --permanent --add-forward-port=port={port}:proto={proto}:toport={to_port}",
+                "firewall-cmd --permanent --add-forward-port=port=@{port}:proto=@{proto}:toport=@{to_port}",
                 &item
             ),
             Some(
@@ -426,15 +429,26 @@ mod tests {
         let mut subs = BTreeMap::new();
         subs.insert("a".to_string(), "1".to_string());
         assert_eq!(
-            substitute("echo {a} {oops", &subs),
-            Some("echo 1 {oops".to_string())
+            substitute("echo @{a} @{oops", &subs),
+            Some("echo 1 @{oops".to_string())
         );
     }
 
     #[test]
     fn substitute_returns_none_on_missing_placeholder() {
         let item = BTreeMap::new();
-        assert_eq!(substitute("curl -o {dest} {url}", &item), None);
+        assert_eq!(substitute("curl -o @{dest} @{url}", &item), None);
+    }
+
+    #[test]
+    fn substitute_keeps_literal_braces_in_command() {
+        let mut subs = BTreeMap::new();
+        subs.insert("a".to_string(), "1".to_string());
+        // Literal { and } are ordinary characters in a command word.
+        assert_eq!(
+            substitute("echo {json} @{a} {x}", &subs),
+            Some("echo {json} 1 {x}".to_string())
+        );
     }
 
     #[test]
@@ -451,9 +465,9 @@ mod tests {
                 description: Some("Download".into()),
                 sudo: false,
                 exit_codes: vec![],
-                command: "curl -fSL -o {dest} {url}".into(),
+                command: "curl -fSL -o @{dest} @{url}".into(),
                 dest: None,
-                body: "curl -fSL -o {dest} {url}".into(),
+                body: "curl -fSL -o @{dest} @{url}".into(),
             },
         );
         let mut templates = BTreeMap::new();
@@ -500,9 +514,9 @@ mod tests {
                 description: None,
                 sudo: false,
                 exit_codes: vec![],
-                command: "echo {sha256} {dest} | sha256sum -c -".into(),
+                command: "echo @{sha256} @{dest} | sha256sum -c -".into(),
                 dest: None,
-                body: "echo {sha256} {dest} | sha256sum -c -".into(),
+                body: "echo @{sha256} @{dest} | sha256sum -c -".into(),
             },
         );
         let mut templates = BTreeMap::new();
@@ -549,11 +563,11 @@ mod tests {
             Verb {
                 name: "socket".into(),
                 description: Some("Socket unit".into()),
-                dest: Some("{home}/.config/containers/systemd/{name}.socket".into()),
+                dest: Some("@{home}/.config/containers/systemd/@{name}.socket".into()),
                 sudo: false,
                 exit_codes: vec![],
                 command: "WantedBy=sockets.target".into(),
-                body: "[Socket]\n{listen_lines}\n[Install]\nWantedBy=sockets.target".into(),
+                body: "[Socket]\n@{listen_lines}\n[Install]\nWantedBy=sockets.target".into(),
             },
         );
         verbs.insert(
@@ -561,11 +575,11 @@ mod tests {
             Verb {
                 name: "container".into(),
                 description: None,
-                dest: Some("{home}/.config/containers/systemd/{name}.container".into()),
+                dest: Some("@{home}/.config/containers/systemd/@{name}.container".into()),
                 sudo: false,
                 exit_codes: vec![],
                 command: "WantedBy=default.target".into(),
-                body: "[Container]\nImage={image}\nContainerName={name}".into(),
+                body: "[Container]\nImage=@{image}\nContainerName=@{name}".into(),
             },
         );
         let mut templates = BTreeMap::new();
@@ -639,7 +653,7 @@ mod tests {
 
         let distro = set.distro("fedora").unwrap();
         let err = set.steps_for(distro, &values).unwrap_err();
-        assert!(err.to_string().contains("unknown placeholder {image}"));
+        assert!(err.to_string().contains("unknown placeholder @{image}"));
     }
 
     #[test]
@@ -687,22 +701,43 @@ mod tests {
         subs.insert("image".to_string(), "img@sha256:x".to_string());
         subs.insert("name".to_string(), "traefik".to_string());
         assert_eq!(
-            substitute_text("Image={image}\nContainerName={name}", &subs).unwrap(),
+            substitute_text("Image=@{image}\nContainerName=@{name}", &subs).unwrap(),
             "Image=img@sha256:x\nContainerName=traefik"
         );
     }
 
     #[test]
     fn substitute_text_errors_on_unknown_placeholder() {
-        let err = substitute_text("Image={image}", &BTreeMap::new()).unwrap_err();
-        assert!(err.to_string().contains("unknown placeholder {image}"));
+        let err = substitute_text("Image=@{image}", &BTreeMap::new()).unwrap_err();
+        assert!(err.to_string().contains("unknown placeholder @{image}"));
     }
 
     #[test]
-    fn substitute_text_errors_on_unclosed_brace() {
+    fn substitute_text_errors_on_unclosed_at_brace() {
         let mut subs = BTreeMap::new();
         subs.insert("a".to_string(), "1".to_string());
-        assert!(substitute_text("{a", &subs).is_err());
+        let err = substitute_text("@{a", &subs).unwrap_err();
+        assert!(err.to_string().contains("unclosed `@{`"), "got: {err}");
+    }
+
+    #[test]
+    fn substitute_text_keeps_literal_braces() {
+        let mut subs = BTreeMap::new();
+        subs.insert("b".to_string(), "2".to_string());
+        // A JSON/YAML snippet with literal braces plus one @{...} reference.
+        assert_eq!(
+            substitute_text("{\"a\": @{b}, \"nested\": {\"x\": 1}}", &subs).unwrap(),
+            "{\"a\": 2, \"nested\": {\"x\": 1}}"
+        );
+    }
+
+    #[test]
+    fn substitute_text_ignores_at_without_brace() {
+        let subs = BTreeMap::new();
+        assert_eq!(
+            substitute_text("mail user@host, image@sha256:abc", &subs).unwrap(),
+            "mail user@host, image@sha256:abc"
+        );
     }
 
     #[test]
