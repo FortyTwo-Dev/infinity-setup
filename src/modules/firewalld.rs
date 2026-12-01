@@ -238,6 +238,93 @@ to_port = 8080
     }
 
     #[test]
+    fn add_port_renders_one_step_per_entry() {
+        let module = FirewalldModule;
+        let manifest = manifest_with("[firewalld]\nadd-port = [\"9090/tcp\", \"9091/udp\"]\n");
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["firewall-cmd", "--permanent", "--add-port=9090/tcp"]
+        );
+        assert!(cmd(&plan.steps[0]).sudo);
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["firewall-cmd", "--permanent", "--add-port=9091/udp"]
+        );
+    }
+
+    #[test]
+    fn removals_and_services_render_their_value() {
+        let module = FirewalldModule;
+        let manifest = manifest_with(
+            "[firewalld]\nremove-port = [\"9090/tcp\"]\nremove-service = [\"http\"]\nadd-service = [\"https\"]\n",
+        );
+        let plan = module
+            .plan("debian", &manifest, &Config::default())
+            .unwrap();
+
+        // contract order: remove-port, remove-service, forward, add-port,
+        // add-service, add-rich-rule, reload.
+        assert_eq!(plan.steps.len(), 3);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["firewall-cmd", "--permanent", "--remove-port=9090/tcp"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["firewall-cmd", "--permanent", "--remove-service=http"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[2]).argv,
+            vec!["firewall-cmd", "--permanent", "--add-service=https"]
+        );
+        assert!(plan.steps.iter().all(|s| cmd(s).sudo));
+    }
+
+    #[test]
+    fn contract_order_runs_removals_first_and_reload_last() {
+        let module = FirewalldModule;
+        let manifest = manifest_with(
+            "[firewalld]\nreload = true\nforward = []\nadd-port = [\"9090/tcp\"]\nremove-port = [\"9090/tcp\"]\n",
+        );
+        let plan = module.plan("arch", &manifest, &Config::default()).unwrap();
+
+        // An empty list renders no step; the declared order, not the manifest
+        // order, decides the sequence: remove-port, add-port, reload.
+        assert_eq!(plan.steps.len(), 3);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["firewall-cmd", "--permanent", "--remove-port=9090/tcp"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["firewall-cmd", "--permanent", "--add-port=9090/tcp"]
+        );
+        assert_eq!(cmd(&plan.steps[2]).argv, vec!["firewall-cmd", "--reload"]);
+    }
+
+    #[test]
+    fn add_rich_rule_renders_the_rule_as_one_argument() {
+        let module = FirewalldModule;
+        let manifest = manifest_with(
+            "[firewalld]\nadd-rich-rule = [\"rule family=ipv4 source address=10.0.0.0/8 accept\"]\n",
+        );
+        let plan = module
+            .plan("ubuntu", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            cmd(&plan.steps[0]).command,
+            "firewall-cmd --permanent --add-rich-rule=rule family=ipv4 source address=10.0.0.0/8 accept"
+        );
+    }
+
+    #[test]
     fn unsupported_distro_errors() {
         let module = FirewalldModule;
         let manifest = manifest_with("[firewalld]\nreload = true\n");

@@ -51,13 +51,24 @@ mode = "755"
 # start = ["traefik.socket"]
 # restart = []
 
-# Permanent firewalld forward ports, plus a reload to apply them.
+# Permanent firewalld rules. The keys of [firewalld] are verb names declared in
+# templates/firewalld/contract.toml, and the contract owns the execution order:
+# removals, forward, additions, then a single reload. Each list entry renders
+# one `firewall-cmd` command; every verb runs with sudo.
+# [firewalld]
+# reload = true
+# add-port = ["9090/tcp"]        # also "9090-9095/tcp", "9090/udp"
+# remove-port = []
+# add-service = ["https"]
+# remove-service = []
+# add-rich-rule = ["rule family=ipv4 source address=10.0.0.0/8 accept"]
+#
+# Forward ports: one item per [[firewalld.forward]] entry, feeding the
+# @{port}, @{proto} and @{to_port} placeholders of the forward verb.
 # [[firewalld.forward]]
 # port = 443
 # proto = "tcp"   # or "udp"
 # to_port = 8443
-# [firewalld]
-# reload = true
 
 [packages]
 # Refresh the package index / check for updates.

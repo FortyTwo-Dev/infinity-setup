@@ -1,5 +1,5 @@
 name = "firewalld"
-order = ["forward", "reload"]
+order = ["remove-port", "remove-service", "forward", "add-port", "add-service", "add-rich-rule", "reload"]
 
 [[distros]]
 id = "fedora"
@@ -25,7 +25,22 @@ manager = "firewalld"
 template = "firewalld.sh"
 detect = ["arch"]
 
+[verbs.remove-port]
+kind = "list"
+
+[verbs.remove-service]
+kind = "list"
+
 [verbs.forward]
+kind = "list"
+
+[verbs.add-port]
+kind = "list"
+
+[verbs.add-service]
+kind = "list"
+
+[verbs.add-rich-rule]
 kind = "list"
 
 [verbs.reload]
