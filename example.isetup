@@ -6,6 +6,48 @@
 apps_dir = "/opt/apps"
 tmp_dir = "/tmp/isetup"
 
+# Accounts. The keys of [users] are verb names declared in
+# templates/users/contract.toml, and the contract owns the execution order;
+# every verb runs with sudo. One entry per account operation. `user-system`
+# creates a system login and its private group; pin uid/gid, shell,
+# subordinate IDs and lingering with the matching verbs. A login is created
+# locked: set the password out of band. `start`/`end` default to
+# 100000/165535, and an existing range is never rewritten.
+#
+# [[users.user-system]]
+# name = "appmgr"
+#
+# [[users.user-uid]]
+# name = "appmgr"
+# uid = 1500
+#
+# [[users.group-gid]]
+# name = "appmgr"
+# gid = 1500
+#
+# [[users.user-gid]]
+# name = "appmgr"
+# gid = 1500
+#
+# [[users.user-shell]]
+# name = "appmgr"
+# shell = "/bin/bash"
+#
+# # usermod -u does not chown existing files: after a uid change, give the
+# # home back to the account so it can write its quadlet and podman state.
+# [[users.user-chown]]
+# name = "appmgr"
+# home = "/home/appmgr"
+#
+# [[users.user-subuid]]
+# name = "appmgr"
+#
+# [[users.user-subgid]]
+# name = "appmgr"
+#
+# [[users.user-linger]]
+# name = "appmgr"
+
 # Files to download. `name` makes the entry referenceable as
 # @{download.<name>.dest} in other sections (e.g. [[extract]]).
 [[download]]

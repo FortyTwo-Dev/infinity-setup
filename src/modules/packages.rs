@@ -64,6 +64,7 @@ mod tests {
             quadlets: Vec::new(),
             systemd: Default::default(),
             firewalld: Default::default(),
+            users: Default::default(),
             refs: Default::default(),
         }
     }
@@ -106,6 +107,7 @@ mod tests {
             quadlets: Vec::new(),
             systemd: Default::default(),
             firewalld: Default::default(),
+            users: Default::default(),
             refs: Default::default(),
         };
         let plan = module.plan("arch", &manifest, &Config::default()).unwrap();

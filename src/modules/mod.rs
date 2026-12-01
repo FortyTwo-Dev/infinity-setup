@@ -6,6 +6,7 @@ pub mod packages;
 pub mod quadlet;
 pub mod registry;
 pub mod systemd;
+pub mod users;
 
 use std::collections::BTreeMap;
 

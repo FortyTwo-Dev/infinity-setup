@@ -311,6 +311,10 @@ pub struct Manifest {
     /// form used by `[[firewalld.forward]]`. The verb names are validated
     /// against the module contract at plan time.
     pub firewalld: BTreeMap<String, VerbValue>,
+    /// The `[users]` section: a generic verb map keyed by verb name
+    /// (ADR-0011), with the same three value shapes. The verb names are
+    /// validated against the module contract at plan time.
+    pub users: BTreeMap<String, VerbValue>,
     /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
     /// or `download[0].dest`, referenced as `@{download.<name>.dest}`.
     pub refs: BTreeMap<String, String>,
@@ -334,6 +338,8 @@ struct RawManifest {
     systemd: BTreeMap<String, RawVerbValue>,
     #[serde(default)]
     firewalld: BTreeMap<String, RawVerbValue>,
+    #[serde(default)]
+    users: BTreeMap<String, RawVerbValue>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -442,6 +448,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         quadlets: Vec::new(),
         systemd: BTreeMap::new(),
         firewalld: BTreeMap::new(),
+        users: BTreeMap::new(),
         refs: BTreeMap::new(),
     };
 
@@ -523,11 +530,12 @@ pub fn parse(content: &str) -> Result<Manifest> {
         });
     }
 
-    // The systemd and firewalld sections resolve last as well: their unit
-    // names may reference variables or download dests, and their keys are verb
-    // names (ADR-0009, ADR-0010), not manifest fields.
+    // The systemd, firewalld and users sections resolve last as well: their
+    // fields may reference variables or download dests, and their keys are
+    // verb names (ADR-0009, ADR-0010, ADR-0011), not manifest fields.
     let systemd = resolve_verb_map(&stencil, &raw.systemd)?;
     let firewalld = resolve_verb_map(&stencil, &raw.firewalld)?;
+    let users = resolve_verb_map(&stencil, &raw.users)?;
 
     Ok(Manifest {
         packages: base,
@@ -539,6 +547,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         quadlets,
         systemd,
         firewalld,
+        users,
         refs,
     })
 }
@@ -1754,5 +1763,65 @@ label = "lab"
     fn empty_firewalld_section_is_empty_map() {
         let manifest = parse("[firewalld]\n").unwrap();
         assert!(manifest.firewalld.is_empty());
+    }
+
+    #[test]
+    fn parses_users_section_as_verb_map() {
+        let content = r#"
+[users]
+group = ["docker"]
+
+[[users.user]]
+name = "appmgr"
+
+[[users.user-uid]]
+name = "appmgr"
+uid = 1500
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(
+            manifest.users["group"],
+            VerbValue::List(vec!["docker".to_string()])
+        );
+        assert_eq!(
+            manifest.users["user"],
+            VerbValue::Items(vec![BTreeMap::from([(
+                "name".to_string(),
+                "appmgr".to_string()
+            )])])
+        );
+        let VerbValue::Items(items) = &manifest.users["user-uid"] else {
+            panic!("expected items")
+        };
+        assert_eq!(items[0]["name"], "appmgr");
+        // An integer item field is stringified like every other item field.
+        assert_eq!(items[0]["uid"], "1500");
+    }
+
+    #[test]
+    fn users_refs_resolve_at_parse() {
+        let content = r#"
+[variable]
+svc = "appmgr"
+
+[[users.user]]
+name = "@{variable.svc}"
+"#;
+        let manifest = parse(content).unwrap();
+        let VerbValue::Items(items) = &manifest.users["user"] else {
+            panic!("expected items")
+        };
+        assert_eq!(items[0]["name"], "appmgr");
+    }
+
+    #[test]
+    fn users_integer_value_is_parse_error() {
+        assert!(parse("[users]\nuser = 1\n").is_err());
+    }
+
+    #[test]
+    fn empty_users_section_is_empty_map() {
+        let manifest = parse("[users]\n").unwrap();
+        assert!(manifest.users.is_empty());
     }
 }

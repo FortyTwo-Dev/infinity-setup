@@ -1,0 +1,98 @@
+name = "users"
+order = ["group", "user", "user-system", "group-gid", "user-uid", "user-gid", "user-home", "user-chown", "user-shell", "user-groups", "user-subuid", "user-subgid", "user-linger", "user-linger-disable", "user-remove", "group-remove"]
+
+[[distros]]
+id = "fedora"
+manager = "shadow-utils"
+template = "users.sh"
+detect = ["fedora"]
+
+[[distros]]
+id = "debian"
+manager = "shadow-utils"
+template = "users.sh"
+detect = ["debian"]
+
+[[distros]]
+id = "ubuntu"
+manager = "shadow-utils"
+template = "users.sh"
+detect = ["ubuntu"]
+
+[[distros]]
+id = "arch"
+manager = "shadow-utils"
+template = "users.sh"
+detect = ["arch"]
+
+[verbs.group]
+kind = "list"
+strict = true
+
+[verbs.user]
+kind = "list"
+strict = true
+
+[verbs.user-system]
+kind = "list"
+strict = true
+
+[verbs.group-gid]
+kind = "list"
+strict = true
+
+[verbs.user-uid]
+kind = "list"
+strict = true
+
+[verbs.user-gid]
+kind = "list"
+strict = true
+
+[verbs.user-home]
+kind = "list"
+strict = true
+
+[verbs.user-chown]
+kind = "list"
+strict = true
+
+[verbs.user-shell]
+kind = "list"
+strict = true
+
+[verbs.user-groups]
+kind = "list"
+strict = true
+
+[verbs.user-subuid]
+kind = "list"
+strict = true
+
+[verbs.user-subuid.defaults]
+start = "100000"
+end = "165535"
+
+[verbs.user-subgid]
+kind = "list"
+strict = true
+
+[verbs.user-subgid.defaults]
+start = "100000"
+end = "165535"
+
+[verbs.user-linger]
+kind = "list"
+strict = true
+
+[verbs.user-linger-disable]
+kind = "list"
+strict = true
+
+[verbs.user-remove]
+kind = "list"
+strict = true
+
+[verbs.group-remove]
+kind = "list"
+strict = true
