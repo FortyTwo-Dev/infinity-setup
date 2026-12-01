@@ -2,6 +2,7 @@ pub mod download;
 pub mod extract;
 pub mod file;
 pub mod packages;
+pub mod quadlet;
 pub mod registry;
 
 use anyhow::Result;

@@ -28,20 +28,29 @@ pub struct TemplateSet {
 }
 
 impl TemplateSet {
-    /// Load the module contract and every package-manager template in `dir`.
+    /// Load the module contract and the templates in `dir`: the files named by
+    /// the distro entries, plus every other regular file of the directory (so
+    /// a manifest entry can select its own template, e.g. `traefik.unit`).
     pub fn load(dir: &Path) -> Result<Self> {
         let contract = contract::load(dir)?;
 
         let mut templates = BTreeMap::new();
         for distro in &contract.distros {
-            if templates.contains_key(&distro.template) {
+            if !templates.contains_key(&distro.template) {
+                templates.insert(distro.template.clone(), load_verbs(dir, &distro.template)?);
+            }
+        }
+        let entries = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
                 continue;
             }
-            let script_path = dir.join(&distro.template);
-            let script_content = fs::read_to_string(&script_path)
-                .with_context(|| format!("reading {}", script_path.display()))?;
-            let verbs = parse(&script_content)?;
-            templates.insert(distro.template.clone(), verbs);
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "contract.toml" || templates.contains_key(&name) {
+                continue;
+            }
+            templates.insert(name.clone(), load_verbs(dir, &name)?);
         }
 
         Ok(TemplateSet {
@@ -180,15 +189,19 @@ fn render_template(
         bail!("template verb `{name}` in `{template}` has an empty body");
     }
 
-    let description = verb.description.clone().unwrap_or_else(|| name.to_string());
     let mut steps = Vec::new();
     for item in items {
         let content = substitute_text(&verb.body, item)
             .map_err(|e| anyhow!("template verb `{name}` in `{template}`: {e}"))?;
         let dest = substitute_text(dest_tpl, item)
             .map_err(|e| anyhow!("template verb `{name}` in `{template}` @dest: {e}"))?;
+        let description = match &verb.description {
+            Some(d) => substitute_text(d, item)
+                .map_err(|e| anyhow!("template verb `{name}` in `{template}` @description: {e}"))?,
+            None => name.to_string(),
+        };
         steps.push(PlanStep::Write(crate::plan::WriteStep {
-            description: description.clone(),
+            description,
             dest,
             content,
             mode: item.get("mode").cloned(),
@@ -219,6 +232,14 @@ pub fn substitute_text(text: &str, subs: &BTreeMap<String, String>) -> Result<St
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// Read and parse one template file of a module directory.
+fn load_verbs(dir: &Path, name: &str) -> Result<BTreeMap<String, Verb>> {
+    let path = dir.join(name);
+    let content =
+        fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    parse(&content)
 }
 
 /// Substitute each `{key}` placeholder in `command` with the matching value of

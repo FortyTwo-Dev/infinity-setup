@@ -1,0 +1,32 @@
+name = "quadlet"
+order = ["socket", "container"]
+
+[[distros]]
+id = "fedora"
+manager = "quadlet"
+template = "app.unit"
+detect = ["fedora"]
+
+[[distros]]
+id = "debian"
+manager = "quadlet"
+template = "app.unit"
+detect = ["debian"]
+
+[[distros]]
+id = "ubuntu"
+manager = "quadlet"
+template = "app.unit"
+detect = ["ubuntu"]
+
+[[distros]]
+id = "arch"
+manager = "quadlet"
+template = "app.unit"
+detect = ["arch"]
+
+[verbs.socket]
+kind = "template"
+
+[verbs.container]
+kind = "template"
