@@ -90,16 +90,6 @@ pub struct QuadletEntry {
     pub env_file: Vec<String>,
 }
 
-/// The `[systemd]` section: units to start/restart and whether to reload the
-/// manager first. Unit names are stored with `@{...}` references resolved at
-/// parse time.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SystemdSpec {
-    pub reload: bool,
-    pub start: Vec<String>,
-    pub restart: Vec<String>,
-}
-
 /// One `[[firewalld.forward]]` entry: a permanent forward port
 /// `port/proto -> to_port`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,8 +314,11 @@ pub struct Manifest {
     pub files: Vec<FileEntry>,
     /// Quadlet entries from `[[quadlet]]` tables.
     pub quadlets: Vec<QuadletEntry>,
-    /// The `[systemd]` section.
-    pub systemd: SystemdSpec,
+    /// The `[systemd]` section: a generic verb map keyed by verb name
+    /// (ADR-0009). Values are stored with `@{...}` references resolved at
+    /// parse time; the verb names are validated against the module contract
+    /// at plan time (`TemplateSet::validate_values`).
+    pub systemd: BTreeMap<String, VerbValue>,
     /// The `[firewalld]` section (with its `[[firewalld.forward]]` entries).
     pub firewalld: FirewalldSpec,
     /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
@@ -348,7 +341,7 @@ struct RawManifest {
     #[serde(default)]
     quadlet: Vec<RawQuadlet>,
     #[serde(default)]
-    systemd: RawSystemd,
+    systemd: BTreeMap<String, RawVerbValue>,
     #[serde(default)]
     firewalld: RawFirewalld,
 }
@@ -394,14 +387,14 @@ struct RawQuadlet {
     env_file: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-struct RawSystemd {
-    #[serde(default)]
-    reload: Option<bool>,
-    #[serde(default)]
-    start: Option<Vec<String>>,
-    #[serde(default)]
-    restart: Option<Vec<String>>,
+/// One raw `[systemd]` value (ADR-0009): a boolean is a flag verb, an array
+/// of strings a list verb. Any other TOML type (integer, string, sub-table)
+/// fails to deserialize, so it is a parse error.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+enum RawVerbValue {
+    Flag(bool),
+    List(Vec<String>),
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -470,7 +463,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         extracts: Vec::new(),
         files: Vec::new(),
         quadlets: Vec::new(),
-        systemd: SystemdSpec::default(),
+        systemd: BTreeMap::new(),
         firewalld: FirewalldSpec::default(),
         refs: BTreeMap::new(),
     };
@@ -554,12 +547,17 @@ pub fn parse(content: &str) -> Result<Manifest> {
     }
 
     // The systemd and firewalld sections resolve last as well: their unit
-    // names may reference variables or download dests.
-    let systemd = SystemdSpec {
-        reload: raw.systemd.reload.unwrap_or(false),
-        start: resolve_list(&stencil, &raw.systemd.start.unwrap_or_default())?,
-        restart: resolve_list(&stencil, &raw.systemd.restart.unwrap_or_default())?,
-    };
+    // names may reference variables or download dests. The [systemd] keys
+    // are verb names (ADR-0009): a bool becomes a flag, a string array a
+    // list with every item resolved.
+    let mut systemd: BTreeMap<String, VerbValue> = BTreeMap::new();
+    for (name, raw_value) in &raw.systemd {
+        let value = match raw_value {
+            RawVerbValue::Flag(flag) => VerbValue::Flag(*flag),
+            RawVerbValue::List(list) => VerbValue::List(resolve_list(&stencil, list)?),
+        };
+        systemd.insert(name.clone(), value);
+    }
     let mut forward = Vec::new();
     for f in &raw.firewalld.forward {
         validate_forward(f)?;
@@ -763,18 +761,6 @@ impl PackagesSpec {
         values.insert("install".to_string(), VerbValue::List(self.install.clone()));
         values.insert("remove".to_string(), VerbValue::List(self.remove.clone()));
         values.insert("autoremove".to_string(), VerbValue::Flag(self.autoremove));
-        values
-    }
-}
-
-impl SystemdSpec {
-    /// Express the spec as verb values, keyed by verb name (`reload`, `start`,
-    /// `restart`), ready to be handed to a `TemplateSet`.
-    pub fn verb_values(&self) -> BTreeMap<String, VerbValue> {
-        let mut values = BTreeMap::new();
-        values.insert("reload".to_string(), VerbValue::Flag(self.reload));
-        values.insert("start".to_string(), VerbValue::List(self.start.clone()));
-        values.insert("restart".to_string(), VerbValue::List(self.restart.clone()));
         values
     }
 }
@@ -1555,7 +1541,7 @@ env_file = ["/etc/traefik.env"]
     }
 
     #[test]
-    fn parses_systemd_section() {
+    fn parses_systemd_section_as_verb_map() {
         let content = r#"
 [systemd]
 reload = true
@@ -1563,19 +1549,45 @@ start = ["traefik.socket", "foo.service"]
 restart = ["bar.service"]
 "#;
         let manifest = parse(content).unwrap();
-        assert!(manifest.systemd.reload);
+        assert_eq!(manifest.systemd["reload"], VerbValue::Flag(true));
         assert_eq!(
-            manifest.systemd.start,
-            vec!["traefik.socket", "foo.service"]
+            manifest.systemd["start"],
+            VerbValue::List(vec![
+                "traefik.socket".to_string(),
+                "foo.service".to_string()
+            ])
         );
-        assert_eq!(manifest.systemd.restart, vec!["bar.service"]);
+        assert_eq!(
+            manifest.systemd["restart"],
+            VerbValue::List(vec!["bar.service".to_string()])
+        );
+        assert_eq!(manifest.systemd.len(), 3);
+    }
+
+    #[test]
+    fn systemd_verb_names_are_arbitrary_keys() {
+        // ADR-0009: any key is a verb name; the contract validates it later.
+        let content = "[systemd]\nmask = [\"x.service\"]\nreload = false\n";
+        let manifest = parse(content).unwrap();
+        assert_eq!(
+            manifest.systemd["mask"],
+            VerbValue::List(vec!["x.service".to_string()])
+        );
+        assert_eq!(manifest.systemd["reload"], VerbValue::Flag(false));
+    }
+
+    #[test]
+    fn empty_systemd_section_is_empty_map() {
+        let manifest = parse("[systemd]\n").unwrap();
+        assert!(manifest.systemd.is_empty());
     }
 
     #[test]
     fn empty_manifest_has_empty_systemd_and_firewalld() {
         let manifest = parse("").unwrap();
-        assert_eq!(manifest.systemd, SystemdSpec::default());
+        assert!(manifest.systemd.is_empty());
         assert_eq!(manifest.firewalld, FirewalldSpec::default());
+        assert!(Manifest::default().systemd.is_empty());
     }
 
     #[test]
@@ -1584,11 +1596,22 @@ restart = ["bar.service"]
 [variable]
 svc = "traefik"
 
+[[download]]
+name = "app"
+url = "https://x/app.unit"
+dest = "/tmp/app.unit"
+
 [systemd]
-start = ["@{variable.svc}.socket"]
+start = ["@{variable.svc}.socket", "@{download.app.dest}"]
 "#;
         let manifest = parse(content).unwrap();
-        assert_eq!(manifest.systemd.start, vec!["traefik.socket"]);
+        assert_eq!(
+            manifest.systemd["start"],
+            VerbValue::List(vec![
+                "traefik.socket".to_string(),
+                "/tmp/app.unit".to_string()
+            ])
+        );
     }
 
     #[test]
@@ -1598,18 +1621,21 @@ start = ["@{variable.svc}.socket"]
     }
 
     #[test]
-    fn systemd_verb_values() {
-        let spec = SystemdSpec {
-            reload: true,
-            start: vec!["a.socket".to_string()],
-            restart: vec![],
-        };
-        let values = spec.verb_values();
-        assert!(matches!(values["reload"], VerbValue::Flag(true)));
-        assert!(
-            matches!(&values["start"], VerbValue::List(list) if list == &vec!["a.socket".to_string()])
-        );
-        assert!(matches!(&values["restart"], VerbValue::List(list) if list.is_empty()));
+    fn systemd_integer_value_is_parse_error() {
+        let content = "[systemd]\nreload = 1\n";
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn systemd_string_value_is_parse_error() {
+        let content = "[systemd]\nstart = \"foo.service\"\n";
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn systemd_subtable_value_is_parse_error() {
+        let content = "[systemd.foo]\nbar = 1\n";
+        assert!(parse(content).is_err());
     }
 
     #[test]
