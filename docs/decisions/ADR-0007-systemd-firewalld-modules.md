@@ -1,7 +1,12 @@
 # ADR-0007 : systemd and firewalld modules
 
-- **Status** : `proposed`
+- **Status** : `deprecated`
 - **Date** : 2026-12-01
+
+> Superseded by ADR-0009 for the `[systemd]` section shape: the section is
+> now a generic verb map (`BTreeMap<String, VerbValue>`), not the fixed
+> `SystemdSpec` struct this ADR describes. The firewalld part of this ADR
+> stays relevant.
 
 ## Validation
 
