@@ -23,11 +23,13 @@ Today `quadlet` writes its units under the invoking user's `$HOME`, and
 is the wrong session: the units would land in `/root/.config/` and the root
 manager would be told to reload them.
 
-The target must therefore be expressed as manifest data, and root must never
-write into a directory the target account controls: an unprivileged account can
-place a symlink under its own home, and a later root run that follows it (to
-write or `chown`) escalates that account to root. The units belong in root-owned
-system paths that the target's rootless manager reads.
+The target must therefore be expressed as manifest data, and — for `quadlet`
+and `systemd` — root must never write into a directory the target account
+controls: an unprivileged account can place a symlink under its own home, and a
+later root run that follows it (to write or `chown`) escalates that account to
+root. The units belong in root-owned system paths that the target's rootless
+manager reads. The other modules keep their existing semantics; a `[[file]]`
+entry pointed into a home by a manifest is the manifest author's responsibility.
 
 The bootstrap is naturally two manifests — one that creates the account, one
 that targets it for the applications — and one command may process several
@@ -40,8 +42,9 @@ default.** The manifest wins, the config applies when the manifest omits it, and
 there is no CLI flag: `--user` would collide with `systemctl --user` and the
 target is a property of the run, not of one invocation. `target_user` implies
 the rootless mode: setting it together with `user_mode = false` is an error,
-because there is no user manager to target in rootful mode. One run targets one
-account; several accounts mean several manifests.
+because there is no user manager to target in rootful mode. One target per
+manifest; several accounts mean several manifests, which one `apply` can run in
+order.
 
 **2. Several manifests are processed in order.** `apply a.isetup b.isetup`
 loads, plans and applies `a` completely, then does the same for `b`. A manifest
@@ -72,10 +75,13 @@ No `owner` is set and the runner performs no `chown`: the files are root-owned,
 and the account cannot replace them with a symlink. The `home` placeholder stays
 the target's passwd home, for volumes and environment files. The native socket
 in `/etc/systemd/user` is visible to every user manager; names must therefore be
-unique on the host, which a single target per run makes manageable. The shipped
-`templates/quadlet/app.unit` no longer installs a socket-activated container at
-`default.target`: the service started at boot before its socket, and the socket
-refused to listen. The socket activates the service on the first connection.
+unique on the host, which a single target per manifest makes manageable. The
+shipped `templates/quadlet/app.unit` no longer installs a socket-activated
+container at `default.target`: the service started at boot before its socket,
+and the socket refused to listen. The socket activates the service on the first
+connection. A non-socket container therefore starts only when a `[systemd]`
+verb starts it; a manifest that wants such a service at boot adds the
+`[Install] WantedBy=default.target` section to its copied template.
 
 **5. `systemd` drives the target's user manager.** With a target, the module
 renders `user.sh` and runs, in order:
@@ -104,18 +110,21 @@ unprivileged: they only resolve the account and render steps.
 **7. Verification.** Unit tests cover the passwd parser and name validation, the
 config rules, the manifest/config precedence, the system paths in `quadlet`, and
 the preflight plus `runuser` wrapping in `systemd` (including the `sh -c`
-branch). `tests/vm/e2e-target-user.sh` applies a bootstrap manifest and an apps
-manifest in one command, with a config that names a different account to prove
-the manifest wins, then asserts the root-owned units, the socket active in the
-target's manager, and the unprivileged failure. Run on Fedora and Debian.
+branch); the target is injected as a `TargetUser` fixture, so the module tests
+do not read the account database. `tests/vm/e2e-target-user.sh` applies a
+bootstrap manifest and an apps manifest in one command, with a config that
+names a different account to prove the manifest wins, then asserts the
+root-owned system units and directories, the generated service's source path,
+the socket active in the target's manager, and the unprivileged failure with a
+config that names no target. Verified on Fedora and Debian.
 
 ## Consequences
 
 - **Positive**: one root command bootstraps the machine and starts the app
-  lifecycle in `appmgr`; root never writes into the account's home, so a
-  symlink planted by that account cannot escalate it; the target is manifest
-  data, the config is only a default; `plan`/`check` validate the account before
-  anything runs.
+  lifecycle in `appmgr`; `quadlet` and `systemd` never write into the account's
+  home, so a symlink planted by that account cannot escalate it; the target is
+  manifest data, the config is only a default; `plan`/`check` validate the
+  account before anything runs.
 - **Negative**: one target per manifest; a manifest that creates the account and
   targets it in the same plan is unsupported (split it in two and pass both
   paths); the native socket in `/etc/systemd/user` is shared by all user
