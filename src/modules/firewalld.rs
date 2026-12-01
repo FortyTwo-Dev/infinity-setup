@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow};
 
 use crate::config::Config;
 use crate::manifest::Manifest;
 use crate::plan::Plan;
-use crate::template::TemplateSet;
+use crate::template::{TemplateSet, VerbValue};
 
 use super::Module;
 
@@ -26,10 +28,36 @@ impl Module for FirewalldModule {
             .distro(distro_id)
             .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
 
-        let values = manifest.firewalld.verb_values();
+        // ADR-0010: [firewalld] is a generic verb map. Validate it against the
+        // contract (unknown verb, kind mismatch), then render it: the module
+        // holds no verb name, the contract owns both the names and the order.
+        let values = verb_values(&manifest.firewalld);
+        templates.validate_values(&values)?;
         let steps = templates.steps_for(distro, &values)?;
         Ok(Plan { steps })
     }
+}
+
+/// Convert the `[firewalld]` verb map into template items: `Flag` and `Items`
+/// pass through, while each `List` entry becomes an item carrying the
+/// conventional `value` field (`@{value}` in the template). A firewalld verb
+/// takes one argument per command, so a list renders one step per entry —
+/// unlike the systemd verbs, whose list is joined into `@{packages}`.
+fn verb_values(map: &BTreeMap<String, VerbValue>) -> BTreeMap<String, VerbValue> {
+    map.iter()
+        .map(|(name, value)| {
+            let value = match value {
+                VerbValue::List(entries) => VerbValue::Items(
+                    entries
+                        .iter()
+                        .map(|entry| BTreeMap::from([("value".to_string(), entry.clone())]))
+                        .collect(),
+                ),
+                other => other.clone(),
+            };
+            (name.clone(), value)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -128,6 +156,42 @@ to_port = 8080
     }
 
     #[test]
+    fn item_missing_a_placeholder_is_skipped() {
+        // ADR-0010: an item whose fields do not cover every placeholder of the
+        // command yields no step (ADR-0004), instead of failing at parse time.
+        let module = FirewalldModule;
+        let manifest = manifest_with("[[firewalld.forward]]\nport = 80\nproto = \"tcp\"\n");
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn unknown_verb_errors_and_lists_known_verbs() {
+        let module = FirewalldModule;
+        let manifest = manifest_with("[firewalld]\nadd-por = [\"9090/tcp\"]\n");
+        let err = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("add-por"), "got: {message}");
+        assert!(message.contains("known verbs"), "got: {message}");
+        assert!(message.contains("forward"), "got: {message}");
+    }
+
+    #[test]
+    fn kind_mismatch_errors() {
+        let module = FirewalldModule;
+        let manifest = manifest_with("[firewalld]\nreload = [\"true\"]\n");
+        let err = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("declared `flag`"), "got: {message}");
+    }
+
+    #[test]
     fn invalid_forward_entry_fails_at_parse() {
         // parse-level validation is covered in manifest tests; here we only
         // check the module never sees an invalid entry as a valid manifest.
@@ -140,6 +204,37 @@ to_port = 8080
                 "content: {content}"
             );
         }
+    }
+
+    #[test]
+    fn list_values_become_value_items() {
+        let values = verb_values(&BTreeMap::from([
+            (
+                "add-port".to_string(),
+                VerbValue::List(vec!["9090/tcp".to_string(), "9091/tcp".to_string()]),
+            ),
+            ("reload".to_string(), VerbValue::Flag(true)),
+        ]));
+
+        let VerbValue::Items(items) = &values["add-port"] else {
+            panic!("expected items")
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["value"], "9090/tcp");
+        assert_eq!(items[1]["value"], "9091/tcp");
+        assert_eq!(values["reload"], VerbValue::Flag(true));
+    }
+
+    #[test]
+    fn item_values_pass_through() {
+        let map = crate::manifest::parse(TRAEFIK_FORWARDS).unwrap().firewalld;
+        let values = verb_values(&map);
+        let VerbValue::Items(items) = &values["forward"] else {
+            panic!("expected items")
+        };
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["to_port"], "8443");
+        assert!(!items[0].contains_key("value"));
     }
 
     #[test]
