@@ -83,9 +83,9 @@ loginctl enable-linger @{name}
 loginctl disable-linger @{name}
 
 # @verb: user-terminate
-# @description: Terminate the user's sessions and user manager
+# @description: Terminate the user's sessions, processes and user manager
 # @requires: sudo
-loginctl terminate-user @{name}
+loginctl terminate-user @{name}; pkill -u @{name} || true; sleep 1
 
 # @verb: user-remove
 # @description: Remove a login and its home

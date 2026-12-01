@@ -522,12 +522,16 @@ mod tests {
     }
 
     #[test]
-    fn user_terminate_entry_renders_loginctl_terminate_user() {
-        let plan = plan_for("fedora", "[[users.user-terminate]]\nname = \"appmgr\"\n");
+    fn user_terminate_entry_terminates_sessions_and_processes() {
+        let plan = plan_for("debian", "[[users.user-terminate]]\nname = \"appmgr\"\n");
 
         assert_eq!(plan.steps.len(), 1);
         let step = cmd(&plan.steps[0]);
-        assert_eq!(step.argv, vec!["loginctl", "terminate-user", "appmgr"]);
+        assert_eq!(
+            step.command,
+            "loginctl terminate-user appmgr; pkill -u appmgr || true; sleep 1"
+        );
+        assert!(step.shell, "the terminate command needs a shell");
         assert!(step.sudo);
         assert!(step.allowed_exit_codes.is_empty());
     }
@@ -560,7 +564,18 @@ mod tests {
             commands,
             vec![
                 vec!["usermod", "-L", "lockeduser"],
-                vec!["loginctl", "terminate-user", "sessionuser"],
+                vec![
+                    "loginctl",
+                    "terminate-user",
+                    "sessionuser;",
+                    "pkill",
+                    "-u",
+                    "sessionuser",
+                    "||",
+                    "true;",
+                    "sleep",
+                    "1",
+                ],
                 vec!["userdel", "-r", "olduser"],
                 vec!["userdel", "keptuser"],
                 vec!["groupdel", "legacy"],

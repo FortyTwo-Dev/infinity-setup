@@ -95,7 +95,7 @@ supported distributions (`useradd`, `usermod`, `groupadd`, `groupdel` and
 | `user-subgid` | `name`, `start`, `end` | `{ test -e /etc/subgid \|\| touch /etc/subgid; } && { cut -d: -f1 /etc/subgid \| grep -qxF -- '@{name}' \|\| usermod --add-subgids @{start}-@{end} @{name}; }` | |
 | `user-linger` | `name` | `loginctl enable-linger @{name}` | |
 | `user-linger-disable` | `name` | `loginctl disable-linger @{name}` | |
-| `user-terminate` | `name` | `loginctl terminate-user @{name}` | |
+| `user-terminate` | `name` | `loginctl terminate-user @{name}; pkill -u @{name} \|\| true; sleep 1` | |
 | `user-remove` | `name` | `userdel -r @{name}` | 6 |
 | `user-remove-keep-home` | `name` | `userdel @{name}` | 6 |
 | `group-remove` | `name` | `groupdel @{name}` | 6 |
@@ -124,9 +124,10 @@ guarantees "this account has subordinate IDs", not an exact range.
 `defaults` applies per field: an item that provides only `start` leaves `end`
 at its default, and vice versa.
 
-`user-terminate` ends the account's sessions and user manager before removal:
-`userdel` refuses to delete a login that is still in use, and a lingering
-rootless manager or a running container keeps it alive. `user-remove` deletes
+`user-terminate` ends the account's sessions and user manager, kills any
+remaining process of the account (`pkill -u`) and waits a second before
+removal: `loginctl terminate-user` alone can leave a user-manager child, and
+`userdel` then refuses with exit 8 (observed on Debian). `user-remove` deletes
 the home; `user-remove-keep-home` keeps it, for an uninstall that preserves
 keys and state. `user-lock` locks the password of an account that already
 exists: `user-system` returns 9 on an existing login and leaves its password
