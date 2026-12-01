@@ -11,3 +11,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0004](./ADR-0004-template-translation.md) | Template-driven command translation (approach B) | Accepted |
 | [ADR-0005](./ADR-0005-quadlet-template-verbs.md) | Quadlet units generated from template verbs | Proposed |
 | [ADR-0006](./ADR-0006-cli-config-file.md) | CLI configuration file | Proposed |
+| [ADR-0007](./ADR-0007-systemd-firewalld-modules.md) | systemd and firewalld modules | Proposed |
