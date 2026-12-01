@@ -2,8 +2,9 @@
 # e2e-systemd.sh — end-to-end test of the systemd module, executed INSIDE the
 # VM (not on the host). Installs a native test socket unit for the user
 # manager, applies a generated .isetup with a [systemd] section (reload +
-# start + restart), and asserts the unit is active and listening. A negative
-# case asserts that starting a missing unit fails the apply.
+# enable + start + restart), and asserts the unit is active, enabled and
+# listening. Negative cases assert that an unknown verb (typo) fails check
+# and that starting a missing unit fails the apply.
 #
 # Expects: ~/infinity-setup (binary) and ~/templates/ already copied by
 # `vm-test.sh up`.
@@ -40,6 +41,7 @@ EOF
 cat > "$WORK/systemd-test.isetup" <<'EOF'
 [systemd]
 reload = true
+enable = ["e2e-test.socket"]
 start = ["e2e-test.socket"]
 restart = ["e2e-test.socket"]
 EOF
@@ -52,9 +54,22 @@ echo "--- plan ---"
 echo "--- apply ---"
 "$BIN" apply "$WORK/systemd-test.isetup"
 
-# The module reloaded the user manager and started (then restarted) the unit.
+# The module reloaded the user manager, enabled the unit, and started (then
+# restarted) it.
 systemctl --user is-active e2e-test.socket
+systemctl --user is-enabled e2e-test.socket
 ss -ltn | grep ':18080'
+
+# Negative: an unknown verb (typo `enabel`) must fail check before anything
+# runs (ADR-0009 contract validation).
+cat > "$WORK/systemd-typo.isetup" <<'EOF'
+[systemd]
+enabel = ["x.service"]
+EOF
+if "$BIN" check "$WORK/systemd-typo.isetup" >/dev/null 2>&1; then
+  echo "check should have failed on the unknown verb 'enabel'" >&2
+  exit 1
+fi
 
 # Negative: starting a unit that does not exist must fail the apply.
 cat > "$WORK/systemd-bad.isetup" <<'EOF'
@@ -68,6 +83,7 @@ fi
 
 # Cleanup.
 systemctl --user stop e2e-test.socket >/dev/null 2>&1 || true
+systemctl --user disable e2e-test.socket >/dev/null 2>&1 || true
 rm -f "$HOME/.config/systemd/user/e2e-test.socket" "$HOME/.config/systemd/user/e2e-test.service"
 
 echo "E2E_SYSTEMD_OK"
