@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # e2e-file.sh — end-to-end test of the file module, executed INSIDE the VM
 # (not on the host). Applies a generated .isetup manifest exercising every op
-# (mkdir, copy, move, symlink) plus mode (chmod) and owner (chown, sudo), and
-# asserts the resulting filesystem state.
+# (write, mkdir, copy, move, symlink) plus mode (chmod) and owner (chown,
+# sudo), and asserts the resulting filesystem state. The write case uses a
+# content entry holding literal JSON braces plus an @{variable.*} reference.
 #
 # Expects: ~/infinity-setup (binary) and ~/templates/ (module contracts)
 # already copied by `vm-test.sh up`.
@@ -20,11 +21,18 @@ echo "file-module-payload" > "$WORK/src/payload.txt"
 echo "to-be-moved" > "$WORK/src/movable.txt"
 
 # Manifest: refs resolved at parse time (@{variable.*}); the copy entry also
-# carries a mode, the move entry an owner, so both yield a second step.
+# carries a mode, the move entry an owner, so both yield a second step. The
+# first entry writes inline content: literal JSON braces must survive, the
+# @{variable.work} ref inside must resolve, and mode applies after the write.
 cat > "$WORK/file-test.isetup" <<EOF
 [variable]
 work = "$WORK"
 user = "$USER"
+
+[[file]]
+dest = "@{variable.work}/out/config.json"
+content = "{\"name\": \"e2e-file\", \"dir\": \"@{variable.work}\", \"nested\": {\"enabled\": true}}"
+mode = "600"
 
 [[file]]
 source = "@{variable.work}/src/payload.txt"
@@ -55,6 +63,12 @@ echo "--- apply ---"
 
 # Assertions.
 test -d "$WORK/out"
+# Write case: the file exists, its literal JSON braces are intact, the
+# @{variable.work} reference was resolved, and mode 600 was applied after.
+test -f "$WORK/out/config.json"
+EXPECTED='{"name": "e2e-file", "dir": "'"$WORK"'", "nested": {"enabled": true}}'
+grep -qF "$EXPECTED" "$WORK/out/config.json"
+[ "$(stat -c %a "$WORK/out/config.json")" = "600" ]
 test -f "$WORK/out/copied.txt"
 cmp "$WORK/src/payload.txt" "$WORK/out/copied.txt"
 [ "$(stat -c %a "$WORK/out/copied.txt")" = "640" ]
