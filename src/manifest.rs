@@ -90,22 +90,6 @@ pub struct QuadletEntry {
     pub env_file: Vec<String>,
 }
 
-/// One `[[firewalld.forward]]` entry: a permanent forward port
-/// `port/proto -> to_port`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForwardPort {
-    pub port: u16,
-    pub proto: String,
-    pub to_port: u16,
-}
-
-/// The `[firewalld]` section: permanent forward ports plus a reload flag.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct FirewalldSpec {
-    pub reload: bool,
-    pub forward: Vec<ForwardPort>,
-}
-
 /// Target directories of the quadlet module, per mode (ADR-0006): rootless
 /// writes the units under the user's home, rootful under `/etc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,20 +216,23 @@ fn validate_quadlet(name: &str, image: &str, socket: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Validate a raw firewalld forward entry: ports in 1..=65535, proto tcp|udp.
-fn validate_forward(f: &RawForward) -> Result<()> {
-    if f.port == 0 || f.to_port == 0 {
-        bail!(
-            "firewalld forward ports must be in 1..=65535, got port={} to_port={}",
-            f.port,
-            f.to_port
-        );
+/// Validate the item fields whose meaning the module knows, whatever the verb
+/// name (ADR-0010): `port` and `to_port` are ports in `1..=65535`, `proto` is
+/// `tcp` or `udp`. A field the item does not carry is not an error.
+fn validate_item_fields(verb: &str, item: &BTreeMap<String, String>) -> Result<()> {
+    for key in ["port", "to_port"] {
+        let Some(value) = item.get(key) else {
+            continue;
+        };
+        let port_ok = matches!(value.parse::<u16>(), Ok(port) if port != 0);
+        if !port_ok {
+            bail!("`{verb}` item field `{key}` must be a port in 1..=65535, got `{value}`");
+        }
     }
-    if !matches!(f.proto.as_str(), "tcp" | "udp") {
-        bail!(
-            "firewalld forward proto must be tcp or udp, got `{}`",
-            f.proto
-        );
+    if let Some(proto) = item.get("proto")
+        && !matches!(proto.as_str(), "tcp" | "udp")
+    {
+        bail!("`{verb}` item field `proto` must be tcp or udp, got `{proto}`");
     }
     Ok(())
 }
@@ -319,8 +306,11 @@ pub struct Manifest {
     /// parse time; the verb names are validated against the module contract
     /// at plan time (`TemplateSet::validate_values`).
     pub systemd: BTreeMap<String, VerbValue>,
-    /// The `[firewalld]` section (with its `[[firewalld.forward]]` entries).
-    pub firewalld: FirewalldSpec,
+    /// The `[firewalld]` section: a generic verb map keyed by verb name
+    /// (ADR-0010), with the same shapes as `[systemd]` plus the array-of-tables
+    /// form used by `[[firewalld.forward]]`. The verb names are validated
+    /// against the module contract at plan time.
+    pub firewalld: BTreeMap<String, VerbValue>,
     /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
     /// or `download[0].dest`, referenced as `@{download.<name>.dest}`.
     pub refs: BTreeMap<String, String>,
@@ -343,7 +333,7 @@ struct RawManifest {
     #[serde(default)]
     systemd: BTreeMap<String, RawVerbValue>,
     #[serde(default)]
-    firewalld: RawFirewalld,
+    firewalld: BTreeMap<String, RawVerbValue>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -387,29 +377,16 @@ struct RawQuadlet {
     env_file: Vec<String>,
 }
 
-/// One raw `[systemd]` value (ADR-0009): a boolean is a flag verb, an array
-/// of strings a list verb. Any other TOML type (integer, string, sub-table)
-/// fails to deserialize, so it is a parse error.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// One raw value of a generic verb section (ADR-0009, ADR-0010): a boolean is
+/// a flag verb, an array of strings a list verb, an array of tables an item
+/// verb (`[[firewalld.forward]]` -> `forward`). Any other TOML type (integer,
+/// bare string, sub-table) fails to deserialize, so it is a parse error.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 enum RawVerbValue {
     Flag(bool),
     List(Vec<String>),
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct RawFirewalld {
-    #[serde(default)]
-    reload: Option<bool>,
-    #[serde(default)]
-    forward: Vec<RawForward>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct RawForward {
-    port: u16,
-    proto: String,
-    to_port: u16,
+    Tables(Vec<BTreeMap<String, toml::Value>>),
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -464,7 +441,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         files: Vec::new(),
         quadlets: Vec::new(),
         systemd: BTreeMap::new(),
-        firewalld: FirewalldSpec::default(),
+        firewalld: BTreeMap::new(),
         refs: BTreeMap::new(),
     };
 
@@ -547,30 +524,10 @@ pub fn parse(content: &str) -> Result<Manifest> {
     }
 
     // The systemd and firewalld sections resolve last as well: their unit
-    // names may reference variables or download dests. The [systemd] keys
-    // are verb names (ADR-0009): a bool becomes a flag, a string array a
-    // list with every item resolved.
-    let mut systemd: BTreeMap<String, VerbValue> = BTreeMap::new();
-    for (name, raw_value) in &raw.systemd {
-        let value = match raw_value {
-            RawVerbValue::Flag(flag) => VerbValue::Flag(*flag),
-            RawVerbValue::List(list) => VerbValue::List(resolve_list(&stencil, list)?),
-        };
-        systemd.insert(name.clone(), value);
-    }
-    let mut forward = Vec::new();
-    for f in &raw.firewalld.forward {
-        validate_forward(f)?;
-        forward.push(ForwardPort {
-            port: f.port,
-            proto: f.proto.clone(),
-            to_port: f.to_port,
-        });
-    }
-    let firewalld = FirewalldSpec {
-        reload: raw.firewalld.reload.unwrap_or(false),
-        forward,
-    };
+    // names may reference variables or download dests, and their keys are verb
+    // names (ADR-0009, ADR-0010), not manifest fields.
+    let systemd = resolve_verb_map(&stencil, &raw.systemd)?;
+    let firewalld = resolve_verb_map(&stencil, &raw.firewalld)?;
 
     Ok(Manifest {
         packages: base,
@@ -589,6 +546,55 @@ pub fn parse(content: &str) -> Result<Manifest> {
 /// Resolve `@{...}` references in every item of a list field.
 fn resolve_list(stencil: &Manifest, list: &[String]) -> Result<Vec<String>> {
     list.iter().map(|s| stencil.resolve(s)).collect()
+}
+
+/// Turn a raw generic verb section into its resolved form (ADR-0009,
+/// ADR-0010): a boolean stays a flag, a string array becomes a list, an array
+/// of tables becomes one item per entry. Verb names are not interpreted here —
+/// the module contract validates them at plan time.
+fn resolve_verb_map(
+    stencil: &Manifest,
+    raw: &BTreeMap<String, RawVerbValue>,
+) -> Result<BTreeMap<String, VerbValue>> {
+    let mut values = BTreeMap::new();
+    for (name, raw_value) in raw {
+        let value = match raw_value {
+            RawVerbValue::Flag(flag) => VerbValue::Flag(*flag),
+            RawVerbValue::List(list) => VerbValue::List(resolve_list(stencil, list)?),
+            RawVerbValue::Tables(tables) => VerbValue::Items(
+                tables
+                    .iter()
+                    .map(|table| item_from_table(stencil, name, table))
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+        };
+        values.insert(name.clone(), value);
+    }
+    Ok(values)
+}
+
+/// Stringify one table of an item verb into the item its placeholders read: a
+/// string keeps its text (references resolved), an integer or a boolean keeps
+/// its `to_string` form, any other TOML type is a parse error.
+fn item_from_table(
+    stencil: &Manifest,
+    verb: &str,
+    table: &BTreeMap<String, toml::Value>,
+) -> Result<BTreeMap<String, String>> {
+    let mut item = BTreeMap::new();
+    for (key, value) in table {
+        let text = match value {
+            toml::Value::String(text) => stencil.resolve(text)?,
+            toml::Value::Integer(integer) => integer.to_string(),
+            toml::Value::Boolean(boolean) => boolean.to_string(),
+            other => bail!(
+                "`{verb}` item field `{key}` must be a string, an integer or a boolean, got {other}"
+            ),
+        };
+        item.insert(key.clone(), text);
+    }
+    validate_item_fields(verb, &item)?;
+    Ok(item)
 }
 
 /// Validate a raw file entry: `content` and `source` are mutually exclusive,
@@ -761,32 +767,6 @@ impl PackagesSpec {
         values.insert("install".to_string(), VerbValue::List(self.install.clone()));
         values.insert("remove".to_string(), VerbValue::List(self.remove.clone()));
         values.insert("autoremove".to_string(), VerbValue::Flag(self.autoremove));
-        values
-    }
-}
-
-impl ForwardPort {
-    /// The template item for this entry: the `@{port}`, `@{proto}` and
-    /// `@{to_port}` placeholders of the `forward` verb.
-    pub fn item(&self) -> BTreeMap<String, String> {
-        let mut item = BTreeMap::new();
-        item.insert("port".to_string(), self.port.to_string());
-        item.insert("proto".to_string(), self.proto.clone());
-        item.insert("to_port".to_string(), self.to_port.to_string());
-        item
-    }
-}
-
-impl FirewalldSpec {
-    /// Express the spec as verb values, keyed by verb name: `forward` is one
-    /// item per `[[firewalld.forward]]` entry, `reload` a flag.
-    pub fn verb_values(&self) -> BTreeMap<String, VerbValue> {
-        let mut values = BTreeMap::new();
-        values.insert("reload".to_string(), VerbValue::Flag(self.reload));
-        values.insert(
-            "forward".to_string(),
-            VerbValue::Items(self.forward.iter().map(|f| f.item()).collect()),
-        );
         values
     }
 }
@@ -1586,8 +1566,9 @@ restart = ["bar.service"]
     fn empty_manifest_has_empty_systemd_and_firewalld() {
         let manifest = parse("").unwrap();
         assert!(manifest.systemd.is_empty());
-        assert_eq!(manifest.firewalld, FirewalldSpec::default());
+        assert!(manifest.firewalld.is_empty());
         assert!(Manifest::default().systemd.is_empty());
+        assert!(Manifest::default().firewalld.is_empty());
     }
 
     #[test]
@@ -1639,7 +1620,7 @@ start = ["@{variable.svc}.socket", "@{download.app.dest}"]
     }
 
     #[test]
-    fn parses_firewalld_section_with_forward_entries() {
+    fn parses_firewalld_section_as_verb_map() {
         let content = r#"
 [firewalld]
 reload = true
@@ -1660,18 +1641,67 @@ proto = "tcp"
 to_port = 8080
 "#;
         let manifest = parse(content).unwrap();
-        assert!(manifest.firewalld.reload);
-        assert_eq!(manifest.firewalld.forward.len(), 3);
+        assert_eq!(manifest.firewalld["reload"], VerbValue::Flag(true));
+        let VerbValue::Items(items) = &manifest.firewalld["forward"] else {
+            panic!("expected items")
+        };
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["port"], "443");
+        assert_eq!(items[0]["proto"], "tcp");
+        assert_eq!(items[0]["to_port"], "8443");
+        assert_eq!(items[1]["proto"], "udp");
+        assert_eq!(items[2]["port"], "80");
+        assert_eq!(items[2]["to_port"], "8080");
+    }
+
+    #[test]
+    fn firewalld_list_value_resolves_references() {
+        let content = r#"
+[variable]
+port = "9091/tcp"
+
+[firewalld]
+add-port = ["9090/tcp", "@{variable.port}"]
+"#;
+        let manifest = parse(content).unwrap();
         assert_eq!(
-            manifest.firewalld.forward[0],
-            ForwardPort {
-                port: 443,
-                proto: "tcp".to_string(),
-                to_port: 8443,
-            }
+            manifest.firewalld["add-port"],
+            VerbValue::List(vec!["9090/tcp".to_string(), "9091/tcp".to_string()])
         );
-        assert_eq!(manifest.firewalld.forward[1].proto, "udp");
-        assert_eq!(manifest.firewalld.forward[2].to_port, 8080);
+    }
+
+    #[test]
+    fn firewalld_item_fields_are_stringified() {
+        let content = r#"
+[firewalld]
+
+[[firewalld.custom]]
+port = 8080
+enabled = true
+label = "lab"
+"#;
+        let manifest = parse(content).unwrap();
+        let VerbValue::Items(items) = &manifest.firewalld["custom"] else {
+            panic!("expected items")
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["port"], "8080");
+        assert_eq!(items[0]["enabled"], "true");
+        assert_eq!(items[0]["label"], "lab");
+    }
+
+    #[test]
+    fn firewalld_item_with_some_fields_parses() {
+        // ADR-0010: fields are no longer required by name; an item missing a
+        // placeholder is skipped at plan time, not rejected at parse time.
+        let content = "[[firewalld.forward]]\nport = 443\nproto = \"tcp\"\n";
+        let manifest = parse(content).unwrap();
+        let VerbValue::Items(items) = &manifest.firewalld["forward"] else {
+            panic!("expected items")
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].len(), 2);
+        assert!(!items[0].contains_key("to_port"));
     }
 
     #[test]
@@ -1682,51 +1712,47 @@ to_port = 8080
     }
 
     #[test]
-    fn firewalld_forward_zero_port_errors() {
-        for (port, to_port) in [(0, 8443), (443, 0)] {
+    fn firewalld_forward_out_of_range_port_errors() {
+        for (port, to_port) in [(0, 8443), (443, 0), (70000, 8443)] {
             let content = format!(
                 "[[firewalld.forward]]\nport = {port}\nproto = \"tcp\"\nto_port = {to_port}\n"
             );
+            let err = parse(&content).unwrap_err();
             assert!(
-                parse(&content).is_err(),
-                "port={port} to_port={to_port} must fail"
+                err.to_string().contains("port in 1..=65535"),
+                "port={port} to_port={to_port} must fail, got: {err}"
             );
         }
     }
 
     #[test]
-    fn firewalld_forward_missing_field_errors() {
-        let content = "[[firewalld.forward]]\nport = 443\nproto = \"tcp\"\n";
-        assert!(parse(content).is_err());
+    fn firewalld_item_field_rejects_non_scalar_value() {
+        let content = "[[firewalld.forward]]\nport = 1.5\nproto = \"tcp\"\nto_port = 8443\n";
+        let err = parse(content).unwrap_err();
+        assert!(
+            err.to_string().contains("string, an integer or a boolean"),
+            "got: {err}"
+        );
     }
 
     #[test]
-    fn firewalld_verb_values_items_per_forward_entry() {
-        let spec = FirewalldSpec {
-            reload: true,
-            forward: vec![
-                ForwardPort {
-                    port: 443,
-                    proto: "tcp".to_string(),
-                    to_port: 8443,
-                },
-                ForwardPort {
-                    port: 80,
-                    proto: "udp".to_string(),
-                    to_port: 8080,
-                },
-            ],
-        };
-        let values = spec.verb_values();
-        assert!(matches!(values["reload"], VerbValue::Flag(true)));
-        let VerbValue::Items(items) = &values["forward"] else {
-            panic!("expected items")
-        };
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["port"], "443");
-        assert_eq!(items[0]["proto"], "tcp");
-        assert_eq!(items[0]["to_port"], "8443");
-        assert_eq!(items[1]["port"], "80");
-        assert_eq!(items[1]["to_port"], "8080");
+    fn firewalld_integer_value_is_parse_error() {
+        assert!(parse("[firewalld]\nreload = 1\n").is_err());
+    }
+
+    #[test]
+    fn firewalld_string_value_is_parse_error() {
+        assert!(parse("[firewalld]\nreload = \"true\"\n").is_err());
+    }
+
+    #[test]
+    fn firewalld_subtable_value_is_parse_error() {
+        assert!(parse("[firewalld.foo]\nbar = 1\n").is_err());
+    }
+
+    #[test]
+    fn empty_firewalld_section_is_empty_map() {
+        let manifest = parse("[firewalld]\n").unwrap();
+        assert!(manifest.firewalld.is_empty());
     }
 }

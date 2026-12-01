@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # e2e-firewalld.sh — end-to-end test of the firewalld module, executed INSIDE
 # the VM (not on the host). Run on fedora (firewalld preinstalled). Applies a
-# generated .isetup with [[firewalld.forward]] entries (the traefik case:
-# 443 tcp+udp -> 8443, 80 tcp -> 8080) plus reload = true, and asserts the
-# runtime firewall now lists the forward ports.
+# generated .isetup with an add-port entry plus [[firewalld.forward]] entries
+# (the traefik case: 443 tcp+udp -> 8443, 80 tcp -> 8080) and reload = true,
+# then asserts the runtime firewall lists the port and the forward ports.
+# Negative cases: an unknown verb and an invalid proto must fail at `check`.
 #
 # Expects: ~/infinity-setup (binary) and ~/templates/ already copied by
 # `vm-test.sh up`.
@@ -26,6 +27,7 @@ sudo firewall-cmd --state >/dev/null
 cat > "$WORK/firewalld-test.isetup" <<'EOF'
 [firewalld]
 reload = true
+add-port = ["9090/tcp"]
 
 [[firewalld.forward]]
 port = 443
@@ -61,6 +63,25 @@ echo "$OUT" | grep -q 'port=80:proto=tcp:toport=8080' || { echo "missing 80/tcp 
 
 # The permanent config carries them too (survives a reload/restart).
 sudo firewall-cmd --permanent --list-forward-ports | grep -q 'port=443:proto=tcp:toport=8443'
+
+# A list verb renders one command per entry: 9090/tcp is open at runtime.
+PORTS="$(sudo firewall-cmd --list-ports)"
+echo "firewall-cmd --list-ports: $PORTS"
+echo "$PORTS" | grep -q '9090/tcp' || { echo "missing 9090/tcp" >&2; exit 1; }
+sudo firewall-cmd --permanent --list-ports | grep -q '9090/tcp'
+
+# Negative: an unknown verb must fail against the contract, before anything
+# runs, and the error lists the known verbs.
+cat > "$WORK/firewalld-unknown-verb.isetup" <<'EOF'
+[firewalld]
+add-por = ["9090/tcp"]
+EOF
+if "$BIN" check "$WORK/firewalld-unknown-verb.isetup" > "$WORK/unknown-verb.log" 2>&1; then
+  echo "check should have failed on the unknown verb add-por" >&2
+  exit 1
+fi
+grep -q 'add-por' "$WORK/unknown-verb.log" || { echo "error should name the unknown verb" >&2; exit 1; }
+grep -q 'known verbs' "$WORK/unknown-verb.log" || { echo "error should list the known verbs" >&2; exit 1; }
 
 # Negative: an invalid proto must fail at parse time, before anything runs.
 cat > "$WORK/firewalld-bad.isetup" <<'EOF'
