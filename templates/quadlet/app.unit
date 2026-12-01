@@ -1,9 +1,13 @@
 # Example quadlet template: one file, two @verb blocks rendered into two unit
 # files. A [[quadlet]] entry selects it with `template = "app.unit"` (the
 # default is "<name>.unit"). Copy this file per service (e.g. traefik.unit).
+#
+# Quadlet does not generate .socket files (podman 6.x): the engine places the
+# socket as a NATIVE systemd unit in ~/.config/systemd/user/, which activates
+# the quadlet-generated <name>.service on the first connection.
 
 # @verb: socket
-# @dest: {home}/.config/containers/systemd/{name}.socket
+# @dest: {home}/.config/systemd/user/{name}.socket
 # @description: {name} socket unit
 [Unit]
 Description={name} socket activation

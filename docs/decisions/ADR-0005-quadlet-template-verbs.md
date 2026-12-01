@@ -42,6 +42,12 @@ Extend the template engine with a third verb kind, `template`, which renders a
   several `@verb` blocks (e.g. `socket` + `container`), each rendered to its
   own file via `@dest`. All files of a module's template directory are
   loadable; distro entries keep naming their default template.
+- **Socket activation**: quadlet does not generate `.socket` files (verified
+  on podman 6.1.3: the generator ignores them), so the engine places the
+  socket itself as a **native systemd unit** in `~/.config/systemd/user/`
+  (`@dest: {home}/.config/systemd/user/{name}.socket` with `[Socket]`
+  `ListenStream=`/`ListenDatagram=`). systemd activates the quadlet-generated
+  `<name>.service` on the first connection.
 - Substitution in template bodies uses `{placeholder}` **anywhere in the
   text** (not only whole words): `substitute_text`. List fields of the entry
   (`socket`, `publish`, `volume`, `env_file`) are pre-rendered by the module

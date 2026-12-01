@@ -93,7 +93,7 @@ socket = ["8080", "8443/tcp", "8443/udp"]
         let socket = write(&plan.steps[0]);
         assert_eq!(
             socket.dest,
-            format!("{home}/.config/containers/systemd/traefik.socket")
+            format!("{home}/.config/systemd/user/traefik.socket")
         );
         assert!(
             socket
