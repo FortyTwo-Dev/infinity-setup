@@ -15,7 +15,7 @@ pub struct PackagesSpec {
     pub autoremove: bool,
 }
 
-/// One `[[download]]` entry. Fields are stored with `{variable.*}` references
+/// One `[[download]]` entry. Fields are stored with `@{variable.*}` references
 /// already resolved at parse time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadEntry {
@@ -26,7 +26,7 @@ pub struct DownloadEntry {
 }
 
 /// One `[[extract]]` entry. `source` and `dest` are stored with all
-/// `{...}` references resolved at parse time.
+/// `@{...}` references resolved at parse time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractEntry {
     pub source: String,
@@ -36,12 +36,16 @@ pub struct ExtractEntry {
     pub format: Option<String>,
 }
 
-/// One `[[file]]` entry. `source` and `dest` are stored with all `{...}`
-/// references resolved at parse time. `mkdir` entries have no `source`.
+/// One `[[file]]` entry. `source`, `dest` and `content` are stored with all
+/// `@{...}` references resolved at parse time. `mkdir` entries have no
+/// `source`; content entries have no `source` either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEntry {
     pub source: Option<String>,
     pub dest: String,
+    /// Inline file content, mutually exclusive with `source` and only valid
+    /// with the default `copy` op; rendered as a `write` step.
+    pub content: Option<String>,
     pub op: FileOp,
     pub mode: Option<String>,
     pub owner: Option<String>,
@@ -72,7 +76,7 @@ impl FileOp {
 
 /// One `[[quadlet]]` entry: a containerized service deployed as quadlet unit
 /// files rendered from `template` (default `<name>.unit`). String fields are
-/// stored with all `{...}` references resolved at parse time.
+/// stored with all `@{...}` references resolved at parse time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuadletEntry {
     pub name: String,
@@ -87,7 +91,7 @@ pub struct QuadletEntry {
 }
 
 /// The `[systemd]` section: units to start/restart and whether to reload the
-/// manager first. Unit names are stored with `{...}` references resolved at
+/// manager first. Unit names are stored with `@{...}` references resolved at
 /// parse time.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SystemdSpec {
@@ -145,7 +149,7 @@ impl QuadletDirs {
 }
 
 impl QuadletEntry {
-    /// The template item for this entry: the `{placeholders}` available to the
+    /// The template item for this entry: the `@{placeholders}` available to the
     /// `.unit` template, with list fields pre-rendered as text blocks so the
     /// template stays loop-free. `dirs` carries the target directories of the
     /// current mode (`systemd_dir`, `quadlet_dir`, `home`).
@@ -310,7 +314,7 @@ pub struct Manifest {
     /// Per-distribution overrides, keyed by distro id (e.g. "arch").
     pub per_distro: BTreeMap<String, PackagesSpec>,
     /// User-defined variables from the `[variable]` table, referenced as
-    /// `{variable.<key>}` in string fields of other sections.
+    /// `@{variable.<key>}` in string fields of other sections.
     pub variables: BTreeMap<String, String>,
     /// Download entries from `[[download]]` tables.
     pub downloads: Vec<DownloadEntry>,
@@ -325,7 +329,7 @@ pub struct Manifest {
     /// The `[firewalld]` section (with its `[[firewalld.forward]]` entries).
     pub firewalld: FirewalldSpec,
     /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
-    /// or `download[0].dest` pointing at the resolved `dest` of a download.
+    /// or `download[0].dest`, referenced as `@{download.<name>.dest}`.
     pub refs: BTreeMap<String, String>,
 }
 
@@ -368,6 +372,7 @@ struct RawExtract {
 struct RawFile {
     source: Option<String>,
     dest: String,
+    content: Option<String>,
     #[serde(default)]
     op: FileOp,
     mode: Option<String>,
@@ -454,8 +459,8 @@ pub fn parse(content: &str) -> Result<Manifest> {
         .map(|(id, raw_spec)| (id.clone(), raw_spec.overlay(&base)))
         .collect();
 
-    // Resolve {variable.*} in download/extract fields and build the
-    // cross-reference table ({download.<name>.dest}, {download[<i>].dest})
+    // Resolve @{variable.*} in download/extract fields and build the
+    // cross-reference table (@{download.<name>.dest}, @{download[<i>].dest})
     // in one pass.
     let stencil = Manifest {
         packages: base.clone(),
@@ -507,13 +512,15 @@ pub fn parse(content: &str) -> Result<Manifest> {
     let mut files = Vec::new();
     for f in &raw.file {
         let source = f.source.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        let content = f.content.as_ref().map(|s| stencil.resolve(s)).transpose()?;
         let dest = stencil.resolve(&f.dest)?;
-        validate_file_entry(&f.op, source.as_deref(), &dest)?;
+        validate_file_entry(&f.op, source.as_deref(), content.as_deref(), &dest)?;
         let mode = f.mode.as_ref().map(|s| stencil.resolve(s)).transpose()?;
         let owner = f.owner.as_ref().map(|s| stencil.resolve(s)).transpose()?;
         files.push(FileEntry {
             source,
             dest,
+            content,
             op: f.op,
             mode,
             owner,
@@ -581,18 +588,37 @@ pub fn parse(content: &str) -> Result<Manifest> {
     })
 }
 
-/// Resolve `{...}` references in every item of a list field.
+/// Resolve `@{...}` references in every item of a list field.
 fn resolve_list(stencil: &Manifest, list: &[String]) -> Result<Vec<String>> {
     list.iter().map(|s| stencil.resolve(s)).collect()
 }
 
-/// A `mkdir` entry takes no `source`; every other op requires one.
-fn validate_file_entry(op: &FileOp, source: Option<&str>, dest: &str) -> Result<()> {
+/// Validate a raw file entry: `content` and `source` are mutually exclusive,
+/// `content` requires the default `copy` op, a `mkdir` entry takes no
+/// `source`, and every other op requires a `source`.
+fn validate_file_entry(
+    op: &FileOp,
+    source: Option<&str>,
+    content: Option<&str>,
+    dest: &str,
+) -> Result<()> {
+    if source.is_some() && content.is_some() {
+        bail!("file entry for `{dest}`: `source` and `content` are mutually exclusive");
+    }
+    if content.is_some() && *op != FileOp::Copy {
+        bail!(
+            "file entry for `{dest}` with `content` must use the default op `copy` (got `{}`)",
+            op.verb()
+        );
+    }
     match op {
         FileOp::Mkdir if source.is_some() => {
             bail!("mkdir entry for `{dest}` must not have a `source`")
         }
-        FileOp::Copy | FileOp::Move | FileOp::Symlink if source.is_none() => {
+        FileOp::Copy if source.is_none() && content.is_none() => {
+            bail!("file entry for `{dest}` with op `copy` requires a `source` or `content`")
+        }
+        FileOp::Move | FileOp::Symlink if source.is_none() => {
             bail!(
                 "file entry for `{dest}` with op `{}` requires a `source`",
                 op.verb()
@@ -619,27 +645,28 @@ impl Manifest {
             .unwrap_or_else(|| self.packages.clone())
     }
 
-    /// Substitute `{...}` references in `text`. `{variable.<key>}` resolves
+    /// Substitute `@{...}` references in `text`. `@{variable.<key>}` resolves
     /// against the `[variable]` table; any other expression (e.g.
-    /// `{download.<name>.dest}`) resolves against the pre-computed `refs`
-    /// table. Returns an error for an unknown reference or an unclosed `{`.
+    /// `@{download.<name>.dest}`) resolves against the pre-computed `refs`
+    /// table. Literal `{` and `}` are ordinary characters. Returns an error
+    /// for an unknown reference or an unclosed `@{`.
     pub fn resolve(&self, text: &str) -> Result<String> {
         let mut output = String::new();
         let mut rest = text;
-        while let Some(start) = rest.find('{') {
+        while let Some(start) = rest.find("@{") {
             output.push_str(&rest[..start]);
             let Some(close) = rest[start..].find('}') else {
-                bail!("unclosed `{{` in reference in: {text}");
+                bail!("unclosed `@{{` in reference in: {text}");
             };
-            let expr = &rest[start + 1..start + close];
+            let expr = &rest[start + 2..start + close];
             let value = if let Some(key) = expr.strip_prefix("variable.") {
                 self.variables
                     .get(key)
-                    .ok_or_else(|| anyhow!("unknown variable: {key}"))?
+                    .ok_or_else(|| anyhow!("unknown variable @{{variable.{key}}}"))?
             } else {
                 self.refs
                     .get(expr)
-                    .ok_or_else(|| anyhow!("unknown reference: {{{expr}}}"))?
+                    .ok_or_else(|| anyhow!("unknown reference: @{{{expr}}}"))?
             };
             output.push_str(value);
             rest = &rest[start + close + 1..];
@@ -683,21 +710,30 @@ impl Manifest {
     }
 
     /// Build the file items grouped by contract verb: one group per op
-    /// (`mkdir`, `copy`, `move`, `symlink`), plus `mode` and `owner` groups
-    /// for entries carrying those fields. A `copy` entry with a `mode`
-    /// therefore yields two steps (copy, then chmod).
+    /// (`mkdir`, `copy`, `move`, `symlink`), a `write` group for entries with
+    /// inline `content` (item = `{dest, content}`), plus `mode` and `owner`
+    /// groups for entries carrying those fields. A `copy` entry with a `mode`
+    /// therefore yields two steps (copy, then chmod); a content entry yields a
+    /// write step, then chmod/chown when `mode`/`owner` are set.
     pub fn file_items(&self) -> BTreeMap<String, Vec<BTreeMap<String, String>>> {
         let mut groups: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
         for f in &self.files {
-            let mut item = BTreeMap::new();
-            if let Some(source) = &f.source {
-                item.insert("source".to_string(), source.clone());
+            if let Some(content) = &f.content {
+                let mut item = BTreeMap::new();
+                item.insert("dest".to_string(), f.dest.clone());
+                item.insert("content".to_string(), content.clone());
+                groups.entry("write".to_string()).or_default().push(item);
+            } else {
+                let mut item = BTreeMap::new();
+                if let Some(source) = &f.source {
+                    item.insert("source".to_string(), source.clone());
+                }
+                item.insert("dest".to_string(), f.dest.clone());
+                groups
+                    .entry(f.op.verb().to_string())
+                    .or_default()
+                    .push(item);
             }
-            item.insert("dest".to_string(), f.dest.clone());
-            groups
-                .entry(f.op.verb().to_string())
-                .or_default()
-                .push(item);
 
             if let Some(mode) = &f.mode {
                 let mut item = BTreeMap::new();
@@ -744,8 +780,8 @@ impl SystemdSpec {
 }
 
 impl ForwardPort {
-    /// The template item for this entry: the `{port}`, `{proto}` and
-    /// `{to_port}` placeholders of the `forward` verb.
+    /// The template item for this entry: the `@{port}`, `@{proto}` and
+    /// `@{to_port}` placeholders of the `forward` verb.
     pub fn item(&self) -> BTreeMap<String, String> {
         let mut item = BTreeMap::new();
         item.insert("port".to_string(), self.port.to_string());
@@ -870,7 +906,7 @@ tmp = "/tmp/dl"
         let manifest = parse("[variable]\napps_dir = \"/opt/apps\"").unwrap();
         assert_eq!(
             manifest
-                .resolve("{variable.apps_dir}/myapp.tar.gz")
+                .resolve("@{variable.apps_dir}/myapp.tar.gz")
                 .unwrap(),
             "/opt/apps/myapp.tar.gz"
         );
@@ -880,7 +916,7 @@ tmp = "/tmp/dl"
     fn resolve_handles_multiple_references() {
         let manifest = parse("[variable]\na = \"/a\"\nb = \"/b\"").unwrap();
         assert_eq!(
-            manifest.resolve("{variable.a}/x/{variable.b}/y").unwrap(),
+            manifest.resolve("@{variable.a}/x/@{variable.b}/y").unwrap(),
             "/a/x//b/y"
         );
     }
@@ -892,21 +928,45 @@ tmp = "/tmp/dl"
     }
 
     #[test]
+    fn resolve_keeps_literal_braces_untouched() {
+        let manifest = parse("[variable]\na = \"/a\"").unwrap();
+        // Literal { and } are ordinary characters; only @{...} is a reference.
+        assert_eq!(
+            manifest.resolve("{\"json\": [@{variable.a}]}").unwrap(),
+            "{\"json\": [/a]}"
+        );
+        assert_eq!(manifest.resolve("a}b{c").unwrap(), "a}b{c");
+    }
+
+    #[test]
+    fn resolve_ignores_at_without_brace() {
+        let manifest = parse("").unwrap();
+        // Emails and image digests have no brace after the @: untouched.
+        assert_eq!(
+            manifest.resolve("user@host image@sha256:abc").unwrap(),
+            "user@host image@sha256:abc"
+        );
+    }
+
+    #[test]
     fn resolve_errors_on_unknown_variable() {
         let manifest = parse("[variable]\na = \"/a\"").unwrap();
-        assert!(manifest.resolve("{variable.nope}").is_err());
+        let err = manifest.resolve("@{variable.nope}").unwrap_err();
+        assert!(err.to_string().contains("@{variable.nope}"), "got: {err}");
     }
 
     #[test]
     fn resolve_errors_on_non_variable_reference() {
         let manifest = parse("[variable]\na = \"/a\"").unwrap();
-        assert!(manifest.resolve("{download.x.dest}").is_err());
+        let err = manifest.resolve("@{download.x.dest}").unwrap_err();
+        assert!(err.to_string().contains("@{download.x.dest}"), "got: {err}");
     }
 
     #[test]
-    fn resolve_errors_on_unclosed_brace() {
+    fn resolve_errors_on_unclosed_at_brace() {
         let manifest = parse("[variable]\na = \"/a\"").unwrap();
-        assert!(manifest.resolve("{variable.a").is_err());
+        let err = manifest.resolve("@{variable.a").unwrap_err();
+        assert!(err.to_string().contains("unclosed `@{`"), "got: {err}");
     }
 
     #[test]
@@ -938,16 +998,16 @@ tmp = "/tmp/dl"
 [[download]]
 name = "rustup"
 url = "https://sh.rustup.rs"
-dest = "{variable.tmp}/rustup.sh"
+dest = "@{variable.tmp}/rustup.sh"
 "#;
         let manifest = parse(content).unwrap();
         assert_eq!(manifest.downloads[0].dest, "/tmp/dl/rustup.sh");
         assert_eq!(
-            manifest.resolve("{download.rustup.dest}").unwrap(),
+            manifest.resolve("@{download.rustup.dest}").unwrap(),
             "/tmp/dl/rustup.sh"
         );
         assert_eq!(
-            manifest.resolve("{download[0].dest}").unwrap(),
+            manifest.resolve("@{download[0].dest}").unwrap(),
             "/tmp/dl/rustup.sh"
         );
     }
@@ -961,7 +1021,7 @@ tmp = "/tmp"
 [[download]]
 name = "a"
 url = "https://x"
-dest = "{variable.tmp}/a.sh"
+dest = "@{variable.tmp}/a.sh"
 sha256 = "deadbeef"
 "#;
         let manifest = parse(content).unwrap();
@@ -975,7 +1035,7 @@ sha256 = "deadbeef"
     #[test]
     fn resolve_errors_on_unknown_download_ref() {
         let manifest = parse("").unwrap();
-        assert!(manifest.resolve("{download.nope.dest}").is_err());
+        assert!(manifest.resolve("@{download.nope.dest}").is_err());
     }
 
     #[test]
@@ -985,7 +1045,7 @@ sha256 = "deadbeef"
 base = "https://cdn.example.com"
 
 [[download]]
-url = "{variable.base}/app.tar.gz"
+url = "@{variable.base}/app.tar.gz"
 dest = "/tmp/app.tar.gz"
 "#;
         let manifest = parse(content).unwrap();
@@ -1004,11 +1064,11 @@ tmp = "/tmp/dl"
 [[download]]
 name = "app"
 url = "https://x/app.tar.gz"
-dest = "{variable.tmp}/app.tar.gz"
+dest = "@{variable.tmp}/app.tar.gz"
 
 [[extract]]
-source = "{download.app.dest}"
-dest = "{variable.tmp}/app"
+source = "@{download.app.dest}"
+dest = "@{variable.tmp}/app"
 "#;
         let manifest = parse(content).unwrap();
         assert_eq!(manifest.extracts.len(), 1);
@@ -1140,12 +1200,16 @@ dest = "/tmp/newdir"
     }
 
     #[test]
-    fn file_copy_without_source_errors() {
+    fn file_copy_without_source_or_content_errors() {
         let content = r#"
 [[file]]
 dest = "/tmp/b"
 "#;
-        assert!(parse(content).is_err());
+        let err = parse(content).unwrap_err();
+        assert!(
+            err.to_string().contains("requires a `source` or `content`"),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -1166,12 +1230,12 @@ user = "bob"
 [[download]]
 name = "app"
 url = "https://x/app.bin"
-dest = "{variable.tmp}/app.bin"
+dest = "@{variable.tmp}/app.bin"
 
 [[file]]
-source = "{download.app.dest}"
-dest = "{variable.tmp}/app-copy.bin"
-owner = "{variable.user}"
+source = "@{download.app.dest}"
+dest = "@{variable.tmp}/app-copy.bin"
+owner = "@{variable.user}"
 "#;
         let manifest = parse(content).unwrap();
         assert_eq!(manifest.files[0].source.as_deref(), Some("/tmp/dl/app.bin"));
@@ -1235,6 +1299,125 @@ owner = "root"
     fn file_items_empty_when_no_file_entries() {
         let manifest = parse("").unwrap();
         assert!(manifest.file_items().is_empty());
+    }
+
+    #[test]
+    fn parses_file_entry_with_content() {
+        let content = r#"
+[variable]
+dir = "/etc/myapp"
+
+[[file]]
+dest = "@{variable.dir}/config.json"
+content = "{\"key\": \"value\", \"dir\": \"@{variable.dir}\"}"
+"#;
+        let manifest = parse(content).unwrap();
+        let f = &manifest.files[0];
+        assert_eq!(f.op, FileOp::Copy);
+        assert_eq!(f.source, None);
+        assert_eq!(f.dest, "/etc/myapp/config.json");
+        assert_eq!(
+            f.content.as_deref(),
+            Some("{\"key\": \"value\", \"dir\": \"/etc/myapp\"}")
+        );
+    }
+
+    #[test]
+    fn file_content_keeps_literal_json_braces() {
+        let content = r#"
+[[file]]
+dest = "/tmp/cfg.json"
+content = """
+{
+  "name": "myapp",
+  "tags": ["a", "b"],
+  "nested": {"enabled": true}
+}
+"""
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(
+            manifest.files[0].content.as_deref(),
+            Some(
+                "{\n  \"name\": \"myapp\",\n  \"tags\": [\"a\", \"b\"],\n  \"nested\": {\"enabled\": true}\n}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn file_content_resolves_download_refs() {
+        let content = r#"
+[[download]]
+name = "cfg"
+url = "https://x/cfg.yml"
+dest = "/tmp/cfg.yml"
+
+[[file]]
+dest = "/etc/app/env"
+content = "CONFIG=@{download.cfg.dest}"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(
+            manifest.files[0].content.as_deref(),
+            Some("CONFIG=/tmp/cfg.yml")
+        );
+    }
+
+    #[test]
+    fn file_content_and_source_are_mutually_exclusive() {
+        let content = r#"
+[[file]]
+source = "/tmp/a"
+dest = "/tmp/b"
+content = "hello"
+"#;
+        let err = parse(content).unwrap_err();
+        assert!(err.to_string().contains("mutually exclusive"), "got: {err}");
+    }
+
+    #[test]
+    fn file_content_with_non_default_op_errors() {
+        for op in ["move", "symlink", "mkdir"] {
+            let content = format!("[[file]]\nop = \"{op}\"\ndest = \"/tmp/b\"\ncontent = \"x\"\n");
+            let err = parse(&content).unwrap_err();
+            assert!(
+                err.to_string().contains("must use the default op `copy`"),
+                "op {op}: got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn file_content_unclosed_reference_errors() {
+        let content = r#"
+[[file]]
+dest = "/tmp/b"
+content = "@{variable.nope"
+"#;
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn file_items_content_entry_goes_to_write_group() {
+        let content = r#"
+[variable]
+dir = "/etc/myapp"
+
+[[file]]
+dest = "@{variable.dir}/config.json"
+content = "{\"a\": 1}"
+mode = "600"
+owner = "root"
+"#;
+        let manifest = parse(content).unwrap();
+        let groups = manifest.file_items();
+        assert!(!groups.contains_key("copy"));
+        assert_eq!(groups["write"].len(), 1);
+        assert_eq!(groups["write"][0]["dest"], "/etc/myapp/config.json");
+        assert_eq!(groups["write"][0]["content"], "{\"a\": 1}");
+        // mode/owner still produce their own groups (chmod/chown after write).
+        assert_eq!(groups["mode"][0]["mode"], "600");
+        assert_eq!(groups["owner"][0]["owner"], "root");
     }
 
     #[test]
@@ -1311,8 +1494,8 @@ dest = "/tmp/cfg.yml"
 
 [[quadlet]]
 name = "app"
-image = "{variable.registry}/app@sha256:abc"
-env_file = ["{download.cfg.dest}"]
+image = "@{variable.registry}/app@sha256:abc"
+env_file = ["@{download.cfg.dest}"]
 "#;
         let manifest = parse(content).unwrap();
         let q = &manifest.quadlets[0];
@@ -1402,7 +1585,7 @@ restart = ["bar.service"]
 svc = "traefik"
 
 [systemd]
-start = ["{variable.svc}.socket"]
+start = ["@{variable.svc}.socket"]
 "#;
         let manifest = parse(content).unwrap();
         assert_eq!(manifest.systemd.start, vec!["traefik.socket"]);
@@ -1410,7 +1593,7 @@ start = ["{variable.svc}.socket"]
 
     #[test]
     fn systemd_unknown_reference_errors() {
-        let content = "[systemd]\nstart = [\"{variable.nope}.socket\"]\n";
+        let content = "[systemd]\nstart = [\"@{variable.nope}.socket\"]\n";
         assert!(parse(content).is_err());
     }
 

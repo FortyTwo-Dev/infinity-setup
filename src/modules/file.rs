@@ -71,6 +71,7 @@ mod tests {
         FileEntry {
             source: source.map(str::to_string),
             dest: dest.to_string(),
+            content: None,
             op,
             mode: mode.map(str::to_string),
             owner: owner.map(str::to_string),
@@ -241,11 +242,11 @@ tmp = "/tmp/dl"
 [[download]]
 name = "app"
 url = "https://x/app.bin"
-dest = "{variable.tmp}/app.bin"
+dest = "@{variable.tmp}/app.bin"
 
 [[file]]
-source = "{download.app.dest}"
-dest = "{variable.tmp}/app-copy.bin"
+source = "@{download.app.dest}"
+dest = "@{variable.tmp}/app-copy.bin"
 mode = "755"
 "#,
         )
