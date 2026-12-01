@@ -21,11 +21,24 @@ pub struct DistroSpec {
     pub detect: Vec<String>,
 }
 
+/// One declared verb of a module contract (ADR-0011): its kind, plus two
+/// optional item policies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerbSpec {
+    pub kind: VerbKind,
+    /// Hard error when an item does not bind every placeholder of the verb,
+    /// instead of silently skipping the step.
+    pub strict: bool,
+    /// Values merged into every item before substitution; a field provided by
+    /// the manifest always wins over its default.
+    pub defaults: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contract {
     pub name: String,
     pub order: Vec<String>,
-    pub verbs: BTreeMap<String, VerbKind>,
+    pub verbs: BTreeMap<String, VerbSpec>,
     pub distros: Vec<DistroSpec>,
 }
 
@@ -43,6 +56,10 @@ struct RawContract {
 #[derive(Debug, Deserialize)]
 struct RawVerb {
     kind: String,
+    #[serde(default)]
+    strict: bool,
+    #[serde(default)]
+    defaults: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,7 +92,14 @@ pub fn parse(content: &str) -> Result<Contract> {
                 "template" => VerbKind::Template,
                 other => bail!("unknown verb kind for `{name}`: {other}"),
             };
-            Ok((name, kind))
+            Ok((
+                name,
+                VerbSpec {
+                    kind,
+                    strict: verb.strict,
+                    defaults: verb.defaults,
+                },
+            ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
 
@@ -124,8 +148,10 @@ kind = "list"
     fn parses_contract() {
         let contract = parse(sample()).unwrap();
         assert_eq!(contract.order, vec!["update", "install"]);
-        assert_eq!(contract.verbs["update"], VerbKind::Flag);
-        assert_eq!(contract.verbs["install"], VerbKind::List);
+        assert_eq!(contract.verbs["update"].kind, VerbKind::Flag);
+        assert_eq!(contract.verbs["install"].kind, VerbKind::List);
+        assert!(!contract.verbs["install"].strict);
+        assert!(contract.verbs["install"].defaults.is_empty());
         assert_eq!(contract.distros.len(), 1);
         assert_eq!(contract.distros[0].id, "fedora");
         assert_eq!(contract.distros[0].template, "dnf.sh");
@@ -142,6 +168,27 @@ kind = "list"
         let content =
             "name = \"quadlet\"\norder = [\"socket\"]\n\n[verbs.socket]\nkind = \"template\"\n";
         let contract = parse(content).unwrap();
-        assert_eq!(contract.verbs["socket"], VerbKind::Template);
+        assert_eq!(contract.verbs["socket"].kind, VerbKind::Template);
+    }
+
+    #[test]
+    fn parses_strict_and_defaults() {
+        let content = "name = \"users\"\norder = [\"user-subuid\"]\n\n\
+             [verbs.user-subuid]\nkind = \"list\"\nstrict = true\n\n\
+             [verbs.user-subuid.defaults]\nstart = \"100000\"\nend = \"165535\"\n";
+        let contract = parse(content).unwrap();
+        let verb = &contract.verbs["user-subuid"];
+        assert_eq!(verb.kind, VerbKind::List);
+        assert!(verb.strict);
+        assert_eq!(verb.defaults["start"], "100000");
+        assert_eq!(verb.defaults["end"], "165535");
+    }
+
+    #[test]
+    fn strict_and_defaults_default_to_off() {
+        let content = "name = \"packages\"\n\n[verbs.install]\nkind = \"list\"\n";
+        let contract = parse(content).unwrap();
+        assert!(!contract.verbs["install"].strict);
+        assert!(contract.verbs["install"].defaults.is_empty());
     }
 }

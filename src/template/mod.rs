@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::plan::{PlanStep, Step};
-use crate::template::contract::{Contract, DistroSpec, VerbKind};
+use crate::template::contract::{Contract, DistroSpec, VerbKind, VerbSpec};
 use crate::template::verbs::{Verb, parse};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +84,7 @@ impl TemplateSet {
     /// `template` <-> `Items`.
     pub fn validate_values(&self, values: &BTreeMap<String, VerbValue>) -> Result<()> {
         for (name, value) in values {
-            let Some(kind) = self.contract.verbs.get(name) else {
+            let Some(spec) = self.contract.verbs.get(name) else {
                 let known = self
                     .contract
                     .verbs
@@ -98,7 +98,7 @@ impl TemplateSet {
                 );
             };
             let matches = matches!(
-                (kind, value),
+                (spec.kind, value),
                 (VerbKind::Flag, VerbValue::Flag(_))
                     | (VerbKind::List, VerbValue::List(_) | VerbValue::Items(_))
                     | (VerbKind::Template, VerbValue::Items(_))
@@ -107,7 +107,7 @@ impl TemplateSet {
                 bail!(
                     "verb `{name}` of module `{}` is declared `{}` in the contract but the manifest provides {}",
                     self.contract.name,
-                    kind_name(*kind),
+                    kind_name(spec.kind),
                     value_kind(value),
                 );
             }
@@ -144,7 +144,7 @@ impl TemplateSet {
 
         let mut steps = Vec::new();
         for name in &self.contract.order {
-            let Some(kind) = self.contract.verbs.get(name) else {
+            let Some(spec) = self.contract.verbs.get(name) else {
                 continue;
             };
             let Some(value) = values.get(name) else {
@@ -153,7 +153,7 @@ impl TemplateSet {
             let Some(verb) = verbs.get(name) else {
                 continue;
             };
-            steps.extend(steps_for_verb(name, template, *kind, value, verb)?);
+            steps.extend(steps_for_verb(name, template, spec, value, verb)?);
         }
         Ok(steps)
     }
@@ -180,15 +180,18 @@ fn value_kind(value: &VerbValue) -> &'static str {
 /// Build the steps for one verb. A `List` value yields a single step whose
 /// `@{packages}` placeholder expands to the whole list; an `Items` value yields
 /// one step per item, each item's fields substituting the `@{placeholders}`.
+/// A verb declared `strict` errors on an unbound placeholder instead of
+/// skipping the step, and its `defaults` are merged into every item first
+/// (ADR-0011).
 fn steps_for_verb(
     name: &str,
     template: &str,
-    kind: VerbKind,
+    spec: &VerbSpec,
     value: &VerbValue,
     verb: &Verb,
 ) -> Result<Vec<PlanStep>> {
-    if kind == VerbKind::Template {
-        return render_template(name, template, value, verb);
+    if spec.kind == VerbKind::Template {
+        return render_template(name, template, spec, value, verb);
     }
     if verb.command.trim().is_empty() {
         return Ok(Vec::new());
@@ -206,7 +209,7 @@ fn steps_for_verb(
         })
     };
 
-    let steps = match (kind, value) {
+    let steps = match (spec.kind, value) {
         (VerbKind::Flag, VerbValue::Flag(true)) => {
             vec![make(verb.command.clone())]
         }
@@ -214,15 +217,57 @@ fn steps_for_verb(
         (VerbKind::List, VerbValue::List(list)) if !list.is_empty() => {
             let mut subs = BTreeMap::new();
             subs.insert("packages".to_string(), list.join(" "));
-            substitute(&verb.command, &subs).map_or_else(Vec::new, |c| vec![make(c)])
+            match render_command(name, template, spec, &verb.command, &subs)? {
+                Some(command) => vec![make(command)],
+                None => Vec::new(),
+            }
         }
-        (VerbKind::List, VerbValue::Items(items)) => items
-            .iter()
-            .filter_map(|item| substitute(&verb.command, item).map(make))
-            .collect(),
+        (VerbKind::List, VerbValue::Items(items)) => {
+            let mut steps = Vec::new();
+            for item in items {
+                let item = with_defaults(item, &spec.defaults);
+                if let Some(command) = render_command(name, template, spec, &verb.command, &item)? {
+                    steps.push(make(command));
+                }
+            }
+            steps
+        }
         _ => Vec::new(),
     };
     Ok(steps)
+}
+
+/// Render a command verb for one substitution map. In strict mode an unbound
+/// placeholder is an error naming the verb and the template; otherwise the
+/// step is skipped (`None`), as ADR-0004 specifies.
+fn render_command(
+    name: &str,
+    template: &str,
+    spec: &VerbSpec,
+    command: &str,
+    subs: &BTreeMap<String, String>,
+) -> Result<Option<String>> {
+    if spec.strict {
+        substitute_text(command, subs)
+            .map(Some)
+            .map_err(|e| anyhow!("verb `{name}` in `{template}`: {e}"))
+    } else {
+        Ok(substitute(command, subs))
+    }
+}
+
+/// Merge the contract defaults into one item: a field provided by the manifest
+/// always wins over its default (ADR-0011).
+fn with_defaults(
+    item: &BTreeMap<String, String>,
+    defaults: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    if defaults.is_empty() {
+        return item.clone();
+    }
+    let mut effective = defaults.clone();
+    effective.extend(item.iter().map(|(key, value)| (key.clone(), value.clone())));
+    effective
 }
 
 /// Render a `template` verb: one `WriteStep` per item, with the body and the
@@ -231,6 +276,7 @@ fn steps_for_verb(
 fn render_template(
     name: &str,
     template: &str,
+    spec: &VerbSpec,
     value: &VerbValue,
     verb: &Verb,
 ) -> Result<Vec<PlanStep>> {
@@ -247,12 +293,13 @@ fn render_template(
 
     let mut steps = Vec::new();
     for item in items {
-        let content = substitute_text(&verb.body, item)
+        let item = with_defaults(item, &spec.defaults);
+        let content = substitute_text(&verb.body, &item)
             .map_err(|e| anyhow!("template verb `{name}` in `{template}`: {e}"))?;
-        let dest = substitute_text(dest_tpl, item)
+        let dest = substitute_text(dest_tpl, &item)
             .map_err(|e| anyhow!("template verb `{name}` in `{template}` @dest: {e}"))?;
         let description = match &verb.description {
-            Some(d) => substitute_text(d, item)
+            Some(d) => substitute_text(d, &item)
                 .map_err(|e| anyhow!("template verb `{name}` in `{template}` @description: {e}"))?,
             None => name.to_string(),
         };
@@ -511,7 +558,14 @@ mod tests {
     fn items_generate_one_step_per_entry() {
         let mut contract = set().contract;
         contract.order = vec!["fetch".to_string()];
-        contract.verbs.insert("fetch".to_string(), VerbKind::List);
+        contract.verbs.insert(
+            "fetch".to_string(),
+            VerbSpec {
+                kind: VerbKind::List,
+                strict: false,
+                defaults: BTreeMap::new(),
+            },
+        );
 
         let mut verb = BTreeMap::new();
         verb.insert(
@@ -560,7 +614,14 @@ mod tests {
     fn items_skip_entries_with_missing_placeholder() {
         let mut contract = set().contract;
         contract.order = vec!["verify".to_string()];
-        contract.verbs.insert("verify".to_string(), VerbKind::List);
+        contract.verbs.insert(
+            "verify".to_string(),
+            VerbSpec {
+                kind: VerbKind::List,
+                strict: false,
+                defaults: BTreeMap::new(),
+            },
+        );
 
         let mut verb = BTreeMap::new();
         verb.insert(
@@ -602,6 +663,100 @@ mod tests {
             cmd(&steps[0]).argv,
             vec!["echo", "abc", "/tmp/a", "|", "sha256sum", "-c", "-"]
         );
+    }
+
+    fn strict_set() -> TemplateSet {
+        let contract = contract::parse(
+            "name = \"users\"\norder = [\"user-subuid\"]\n\n\
+             [[distros]]\nid = \"fedora\"\nmanager = \"shadow-utils\"\ntemplate = \"users.sh\"\ndetect = [\"fedora\"]\n\n\
+             [verbs.user-subuid]\nkind = \"list\"\nstrict = true\n\n\
+             [verbs.user-subuid.defaults]\nstart = \"100000\"\nend = \"165535\"\n",
+        )
+        .unwrap();
+
+        let mut verbs = BTreeMap::new();
+        verbs.insert(
+            "user-subuid".to_string(),
+            Verb {
+                name: "user-subuid".into(),
+                description: None,
+                sudo: true,
+                exit_codes: vec![],
+                command: "usermod --add-subuids @{start}-@{end} @{name}".into(),
+                dest: None,
+                body: "usermod --add-subuids @{start}-@{end} @{name}".into(),
+            },
+        );
+        let mut templates = BTreeMap::new();
+        templates.insert("users.sh".to_string(), verbs);
+        TemplateSet {
+            contract,
+            templates,
+        }
+    }
+
+    fn strict_item() -> BTreeMap<String, String> {
+        BTreeMap::from([("name".to_string(), "appmgr".to_string())])
+    }
+
+    fn strict_values() -> BTreeMap<String, VerbValue> {
+        BTreeMap::from([(
+            "user-subuid".to_string(),
+            VerbValue::Items(vec![strict_item()]),
+        )])
+    }
+
+    #[test]
+    fn defaults_fill_missing_item_fields() {
+        let set = strict_set();
+        let distro = set.distro("fedora").unwrap();
+        let steps = set.steps_for(distro, &strict_values()).unwrap();
+
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            cmd(&steps[0]).argv,
+            vec!["usermod", "--add-subuids", "100000-165535", "appmgr"]
+        );
+    }
+
+    #[test]
+    fn item_fields_win_over_defaults() {
+        let set = strict_set();
+        let item = BTreeMap::from([
+            ("name".to_string(), "appmgr".to_string()),
+            ("start".to_string(), "200000".to_string()),
+            ("end".to_string(), "265535".to_string()),
+        ]);
+        let values = BTreeMap::from([("user-subuid".to_string(), VerbValue::Items(vec![item]))]);
+        let distro = set.distro("fedora").unwrap();
+        let steps = set.steps_for(distro, &values).unwrap();
+
+        assert_eq!(
+            cmd(&steps[0]).argv,
+            vec!["usermod", "--add-subuids", "200000-265535", "appmgr"]
+        );
+    }
+
+    #[test]
+    fn strict_verb_errors_on_unbound_placeholder() {
+        let mut set = strict_set();
+        set.contract
+            .verbs
+            .get_mut("user-subuid")
+            .unwrap()
+            .defaults
+            .clear();
+        let item = BTreeMap::from([
+            ("name".to_string(), "appmgr".to_string()),
+            ("start".to_string(), "100000".to_string()),
+        ]);
+        let values = BTreeMap::from([("user-subuid".to_string(), VerbValue::Items(vec![item]))]);
+        let distro = set.distro("fedora").unwrap();
+        let err = set.steps_for(distro, &values).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("unknown placeholder @{end}"), "got: {msg}");
+        assert!(msg.contains("user-subuid"), "got: {msg}");
+        assert!(msg.contains("users.sh"), "got: {msg}");
     }
 
     fn template_set() -> TemplateSet {
