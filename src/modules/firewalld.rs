@@ -1,11 +1,9 @@
-use std::collections::BTreeMap;
-
 use anyhow::{Result, anyhow};
 
 use crate::config::Config;
 use crate::manifest::Manifest;
 use crate::plan::Plan;
-use crate::template::{TemplateSet, VerbValue};
+use crate::template::TemplateSet;
 
 use super::Module;
 
@@ -31,38 +29,22 @@ impl Module for FirewalldModule {
         // ADR-0010: [firewalld] is a generic verb map. Validate it against the
         // contract (unknown verb, kind mismatch), then render it: the module
         // holds no verb name, the contract owns both the names and the order.
-        let values = verb_values(&manifest.firewalld);
+        // A firewalld verb takes one argument per command, so each list entry
+        // becomes one item carrying the conventional `value` field
+        // (`@{value}` in the template).
+        let values = super::list_values_to_items(&manifest.firewalld, "value");
         templates.validate_values(&values)?;
         let steps = templates.steps_for(distro, &values)?;
         Ok(Plan { steps })
     }
 }
 
-/// Convert the `[firewalld]` verb map into template items: `Flag` and `Items`
-/// pass through, while each `List` entry becomes an item carrying the
-/// conventional `value` field (`@{value}` in the template). A firewalld verb
-/// takes one argument per command, so a list renders one step per entry —
-/// unlike the systemd verbs, whose list is joined into `@{packages}`.
-fn verb_values(map: &BTreeMap<String, VerbValue>) -> BTreeMap<String, VerbValue> {
-    map.iter()
-        .map(|(name, value)| {
-            let value = match value {
-                VerbValue::List(entries) => VerbValue::Items(
-                    entries
-                        .iter()
-                        .map(|entry| BTreeMap::from([("value".to_string(), entry.clone())]))
-                        .collect(),
-                ),
-                other => other.clone(),
-            };
-            (name.clone(), value)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    use crate::template::VerbValue;
 
     fn cmd(step: &crate::plan::PlanStep) -> &crate::plan::Step {
         step.as_command().expect("expected a command step")
@@ -208,13 +190,16 @@ to_port = 8080
 
     #[test]
     fn list_values_become_value_items() {
-        let values = verb_values(&BTreeMap::from([
-            (
-                "add-port".to_string(),
-                VerbValue::List(vec!["9090/tcp".to_string(), "9091/tcp".to_string()]),
-            ),
-            ("reload".to_string(), VerbValue::Flag(true)),
-        ]));
+        let values = super::super::list_values_to_items(
+            &BTreeMap::from([
+                (
+                    "add-port".to_string(),
+                    VerbValue::List(vec!["9090/tcp".to_string(), "9091/tcp".to_string()]),
+                ),
+                ("reload".to_string(), VerbValue::Flag(true)),
+            ]),
+            "value",
+        );
 
         let VerbValue::Items(items) = &values["add-port"] else {
             panic!("expected items")
@@ -228,7 +213,7 @@ to_port = 8080
     #[test]
     fn item_values_pass_through() {
         let map = crate::manifest::parse(TRAEFIK_FORWARDS).unwrap().firewalld;
-        let values = verb_values(&map);
+        let values = super::super::list_values_to_items(&map, "value");
         let VerbValue::Items(items) = &values["forward"] else {
             panic!("expected items")
         };
