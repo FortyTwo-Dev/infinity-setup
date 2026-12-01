@@ -1,0 +1,183 @@
+# ADR-0011 : Generic verb section — `[users]` user management
+
+- **Status** : `proposed`
+- **Date** : 2026-12-01
+
+## Validation
+
+| Field        | Value |
+|--------------|-------|
+| Validated    | no    |
+| Validated by | -     |
+| Validated on | -     |
+
+## Context
+
+The target deployment is a VPS whose applications run under a dedicated,
+unprivileged account (`appmgr`), with rootless Podman and Quadlet. Traefik
+receives public traffic through systemd socket activation — no `PublishPort`,
+so neither pasta nor NAT — and `appmgr` owns its quadlet units, its user
+systemd manager and its subordinate ID ranges.
+
+Bringing such an account up is a sequence of well-known operations: create a
+group, create a (system) login, pin its uid/gid, set its home, shell and
+supplementary groups, assign subordinate UID/GID ranges for rootless Podman,
+enable lingering so the user manager starts at boot, and eventually remove it.
+These are intents, and their commands differ across distributions only in
+details.
+
+ADR-0009 and ADR-0010 already established the answer for `[systemd]` and
+`[firewalld]`: a manifest section whose keys are verb names and whose values
+are data, validated against the module contract at `check`/`plan` time, with
+the commands in `templates/<module>/`. The same model applies to account
+management, with two constraints the earlier sections did not have:
+
+- **Optional attributes.** A login may or may not declare a `uid`, a `shell`
+  or a subordinate ID range. The command-verb engine silently drops a step
+  when an item does not bind every `@{placeholder}` (ADR-0004); applied to an
+  account, that means "no user created, no error". The engine needs an
+  opt-in strict mode.
+- **Secrets.** A password verb would put the secret in the plan output and in
+  a process argument (`echo name:password | chpasswd`). It must not exist in
+  the shipped contract.
+
+## Decision
+
+**1. `[users]` is a generic verb map.** `Manifest.users` is a
+`BTreeMap<String, VerbValue>`, deserialized through the same untagged
+`RawVerbValue` and resolved by the same `resolve_verb_map` as `[systemd]` and
+`[firewalld]`: a boolean is a flag, an array of strings a list, an array of
+tables one item per entry. `@{variable.*}` and `@{download.*.dest}`
+references are resolved at parse time, as everywhere else.
+
+**2. Two opt-in, generic item policies on contract verbs.** `[verbs.<name>]`
+gains two optional keys. Both default to the current behaviour, so existing
+contracts are unchanged:
+
+- `strict = true` — for a command or template verb, every `@{placeholder}`
+  used by the command (or by the template body, `@dest`, `@description`) must
+  be bound by the effective item. An unbound placeholder is a hard error
+  naming the verb, the template file and the placeholder, instead of a
+  skipped step. Flag verbs do not substitute and are unaffected.
+- `[verbs.<name>.defaults]` — values merged into every item before
+  substitution; a field provided by the manifest always wins over its
+  default. This is what makes `start`/`end` optional without hardcoding the
+  default in Rust.
+
+**3. Shipped contract** (`templates/users/`), one template file for the four
+supported distributions (`useradd`, `usermod`, `groupadd`, `groupdel` and
+`loginctl` are shadow-utils/logind everywhere):
+
+| Verb | Item fields | Command | `@exit-codes` |
+|------|-------------|---------|---------------|
+| `group` | `name` | `groupadd @{name}` | 9 |
+| `user` | `name` | `useradd -m -U @{name}` | 9 |
+| `user-system` | `name` | `useradd -r -m -U @{name}` | 9 |
+| `group-gid` | `name`, `gid` | `groupmod -g @{gid} @{name}` | |
+| `user-uid` | `name`, `uid` | `usermod -u @{uid} @{name}` | |
+| `user-gid` | `name`, `gid` | `usermod -g @{gid} @{name}` | |
+| `user-home` | `name`, `home` | `usermod -d @{home} -m @{name}` | |
+| `user-shell` | `name`, `shell` | `usermod -s @{shell} @{name}` | |
+| `user-groups` | `name`, `groups` | `usermod -aG @{groups} @{name}` | |
+| `user-subuid` | `name`, `start`, `end` | `grep -q '^@{name}:' /etc/subuid \|\| usermod --add-subuids @{start}-@{end} @{name}` | |
+| `user-subgid` | `name`, `start`, `end` | `grep -q '^@{name}:' /etc/subgid \|\| usermod --add-subgids @{start}-@{end} @{name}` | |
+| `user-linger` | `name` | `loginctl enable-linger @{name}` | |
+| `user-linger-disable` | `name` | `loginctl disable-linger @{name}` | |
+| `user-remove` | `name` | `userdel -r @{name}` | 6 |
+| `group-remove` | `name` | `groupdel @{name}` | 6 |
+
+`order = ["group", "user", "user-system", "group-gid", "user-uid",
+"user-gid", "user-home", "user-shell", "user-groups", "user-subuid",
+"user-subgid", "user-linger", "user-linger-disable", "user-remove",
+"group-remove"]`: creations first, attribute corrections next, subordinate
+IDs and lingering, removals last (never lock the machine mid-run). Every verb
+is `strict = true`; `user-subuid` and `user-subgid` declare
+`defaults.start = "100000"` and `defaults.end = "165535"`.
+
+`user` and `user-system` create the private group with `-U`; a manifest must
+not also declare a same-name `[[users.group]]` entry (the `groupadd` would
+collide). An explicit gid is corrected afterwards with `group-gid` and
+`user-gid`.
+
+`user-subuid` and `user-subgid` only add a range when the account has none.
+A range already assigned by `useradd` (the Fedora default) is never rewritten:
+the tool guarantees "this account has subordinate IDs", not an exact range.
+
+**4. List values become items keyed `name`.** `group = ["docker"]` is a list
+whose entries become items `{name = "docker"}`, one command per entry — a
+single account or group per invocation, exactly the ADR-0010 rendering rule.
+The conversion helper private to `firewalld` is shared, with the target field
+as a parameter (`value` for firewalld, `name` for users).
+
+**5. Validation split.**
+
+- Generic, in `manifest.rs`: `uid`, `gid`, `start` and `end` are decimal ids
+  in `1..=4294967294` (`0` is root, `4294967295` is `(uid_t)-1`). `start` and
+  `end` travel together: exactly one present, or `start >= end`, is a parse
+  error. Verb-agnostic, like the `port`/`to_port`/`proto` checks of ADR-0010.
+- Not in Rust: login, group and shell syntax. A charset rule on `name` would
+  reject a custom verb that uses the field for something else; the template
+  fails loudly at apply, and `check` catches missing fields through `strict`.
+- Verb names and kinds, in `TemplateSet::validate_values` (unchanged).
+
+**6. Module and registry.** `src/modules/users.rs` names no verb: it loads
+`templates/users/`, checks the distribution, converts lists to items,
+validates the values and renders. It runs **after `packages`** (a package may
+provide a login shell or `podman`) and before `file`, `quadlet` and `systemd`,
+which may reference the account (`[[file]] owner`, target-user units).
+
+**7. No password verb.** A login is created locked; the operator sets the
+secret out of band.
+
+**8. Verification.** Unit tests cover parsing, validation, ordering, strict
+failures and defaults. `tests/vm/e2e-users.sh` creates a group and a user,
+pins the uid, sets a supplementary group and a shell, assigns subordinate IDs,
+enables lingering, applies the manifest **twice** (idempotency), then removes
+the account, asserting each state with `getent`, `id`, `grep /etc/subuid` and
+`loginctl`. It runs on Fedora and Debian (dnf and apt families).
+
+## Consequences
+
+- **Positive**: the whole account lifecycle is data; a custom `templates_dir`
+  can add `user-expire`, `user-primary-group` or `user-lock` with zero Rust
+  changes. `strict` turns a forgotten field into a `check` error instead of a
+  silently missing account. `defaults` keeps the common subordinate ID range
+  implicit. The VPS bootstrap needs no `UsersSpec`.
+- **Negative**: two generic engine features (`strict`, `defaults`) enter the
+  contract, and the manifest grows one entry per attribute (a dozen entries
+  for `appmgr`). `useradd -U` and an explicit same-name group are mutually
+  exclusive. An existing subordinate ID range is never rewritten.
+- **Trade-offs**: numeric `uid`/`gid`/`start`/`end` validation is field-based
+  and therefore applies to any custom verb carrying those names; that is the
+  price of catching the mistakes, the same trade ADR-0010 accepted for
+  `port`/`proto`.
+
+## Deferred
+
+- **ADR-0012** — driving another user's rootless session: `quadlet` writes
+  under `getent passwd appmgr`'s home with `owner`, and `systemd` drives
+  `systemctl --user` of `appmgr` from a root-run `apply`. Without it, the
+  bootstrap is split between a root run (packages, users) and a run as
+  `appmgr` (quadlet, systemd).
+- **ADR-0013** — socket-activated Traefik: named listeners
+  (`FileDescriptorName=web`/`websecure`), one `.socket` per listener, no
+  `PublishPort`, a dedicated Podman network for backends, and
+  `net.ipv4.ip_unprivileged_port_start` for the rootless bind of 80/443.
+
+## Rejected alternatives
+
+- **A typed `UsersSpec`** (like `PackagesSpec`): every new attribute or
+  operation would need a Rust change and a release, the exact problem
+  ADR-0009 solved.
+- **Pre-rendering `useradd` flags in Rust** (`uid_arg = "-u 1001"`): the flag
+  syntax would leave the templates, breaking ADR-0004 ("the templates say
+  how").
+- **One table per account fanning out to one verb per field**: nicer to read,
+  but it puts a field→verb mapping rule in Rust, cannot carry booleans or
+  arrays without new conventions, and departs from "the keys are verb names".
+- **A `password` verb**: leaks the secret into `plan` output and `argv`.
+- **`getent … || …` guards instead of `@exit-codes`**: same idempotency, more
+  shell in every template; the existing exit-code mechanism already expresses
+  "already exists" and "already absent".
+- **Validating the login charset in Rust**: would reject a custom verb using
+  `name` for another purpose.
