@@ -25,7 +25,7 @@ sudo loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 # the container stays a quadlet file.
 cat > "$HOME/templates/quadlet/testapp.unit" <<'EOF'
 # @verb: socket
-# @dest: {home}/.config/systemd/user/{name}.socket
+# @dest: {systemd_dir}/{name}.socket
 # @description: {name} socket unit
 [Unit]
 Description={name} socket activation
@@ -35,7 +35,7 @@ Description={name} socket activation
 WantedBy=sockets.target
 
 # @verb: container
-# @dest: {home}/.config/containers/systemd/{name}.container
+# @dest: {quadlet_dir}/{name}.container
 # @description: {name} container unit
 [Unit]
 Description={name}

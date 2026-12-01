@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, anyhow};
 
 use crate::config::Config;
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, QuadletDirs};
 use crate::plan::Plan;
 use crate::template::{TemplateSet, VerbValue};
 
@@ -32,12 +32,19 @@ impl Module for QuadletModule {
             return Ok(Plan::default());
         }
         let home = std::env::var("HOME").context("HOME is not set")?;
+        // ADR-0006: user_mode selects the target directories — rootless units
+        // under ~/.config, rootful units under /etc.
+        let dirs = if config.user_mode {
+            QuadletDirs::user(&home)
+        } else {
+            QuadletDirs::system(&home)
+        };
 
         // Each entry renders its own template file: the `container` verb
         // always, the `socket` verb only when socket activation is declared.
         let mut steps = Vec::new();
         for entry in &manifest.quadlets {
-            let item = entry.item(&home);
+            let item = entry.item(&dirs);
             let mut values: BTreeMap<String, VerbValue> = BTreeMap::new();
             values.insert(
                 "container".to_string(),
@@ -217,6 +224,55 @@ image = "{variable.registry}/app@sha256:abc"
             module
                 .plan("opensuse", &manifest, &Config::default())
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn rootful_mode_targets_system_dirs() {
+        let module = QuadletModule;
+        let manifest = manifest_with(
+            r#"
+[[quadlet]]
+name = "traefik"
+template = "app.unit"
+image = "docker.io/traefik:v3.4@sha256:abc"
+socket = ["8443/tcp"]
+"#,
+        );
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        assert_eq!(plan.steps.len(), 2);
+        let socket = write(&plan.steps[0]);
+        assert_eq!(socket.dest, "/etc/systemd/system/traefik.socket");
+        let container = write(&plan.steps[1]);
+        assert_eq!(container.dest, "/etc/containers/systemd/traefik.container");
+        assert!(socket.content.contains("ListenStream=8443"));
+    }
+
+    #[test]
+    fn user_mode_targets_user_dirs() {
+        let module = QuadletModule;
+        let manifest = manifest_with(
+            r#"
+[[quadlet]]
+name = "app"
+template = "app.unit"
+image = "docker.io/app@sha256:def"
+"#,
+        );
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        let home = std::env::var("HOME").unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            write(&plan.steps[0]).dest,
+            format!("{home}/.config/containers/systemd/app.container")
         );
     }
 }
