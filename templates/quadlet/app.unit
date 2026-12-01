@@ -34,5 +34,7 @@ ReadOnly=true
 Tmpfs=/tmp:rw,mode=1777
 [Service]
 Restart=always
-[Install]
-WantedBy=default.target
+# A socket-activated service is started by its .socket unit on the first
+# connection. Do not add `[Install] WantedBy=default.target` here: the service
+# would start at boot before its socket, and the socket would refuse to listen.
+# Add that section only for a service started without a socket.

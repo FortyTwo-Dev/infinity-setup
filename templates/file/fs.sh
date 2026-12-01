@@ -24,9 +24,9 @@ ln -sfn @{source} @{dest}
 
 # @verb: mode
 # @description: Set permissions
-chmod @{mode} @{dest}
+chmod -- @{mode} @{dest}
 
 # @verb: owner
 # @description: Set owner
 # @requires: sudo
-chown @{owner} @{dest}
+chown -h -- @{owner} @{dest}

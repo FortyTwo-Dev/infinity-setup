@@ -53,6 +53,10 @@ templates_dir = "/usr/share/infinity-setup/templates"
 user_mode = true
 ```
 
+ADR-0012 adds a `target_user` field: the machine default account whose
+rootless `quadlet` and `systemd` session is targeted. A manifest's top-level
+`target_user` wins over this default.
+
 Wiring:
 
 - `src/config.rs` owns `Config { templates_dir: PathBuf, user_mode: bool }`

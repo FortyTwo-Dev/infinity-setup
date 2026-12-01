@@ -31,13 +31,22 @@ impl Module for QuadletModule {
         if manifest.quadlets.is_empty() {
             return Ok(Plan::default());
         }
-        let home = std::env::var("HOME").context("HOME is not set")?;
+        // ADR-0012: with target_user, the units are root-owned system paths
+        // read by another account's rootless manager; without it, the invoking
+        // user is the target, as before.
+        let target = config.target(manifest)?;
+        let home = match &target {
+            Some(target) => target.home.to_string_lossy().into_owned(),
+            None => std::env::var("HOME").context("HOME is not set")?,
+        };
         // ADR-0006: user_mode selects the target directories — rootless units
-        // under ~/.config, rootful units under /etc.
-        let dirs = if config.user_mode {
-            QuadletDirs::user(&home)
-        } else {
-            QuadletDirs::system(&home)
+        // under ~/.config, rootful units under /etc. ADR-0012: with a target
+        // user, the units are root-owned system paths read by that account's
+        // rootless manager, never written into its home.
+        let dirs = match &target {
+            Some(target) => QuadletDirs::target(&home, target.uid),
+            None if config.user_mode => QuadletDirs::user(&home),
+            None => QuadletDirs::system(&home),
         };
 
         // Each entry renders its own template file: the `container` verb
@@ -123,6 +132,15 @@ socket = ["8080", "8443/tcp", "8443/udp"]
         );
         assert!(container.content.contains("ContainerName=traefik"));
         assert!(container.content.contains("NoNewPrivileges=true"));
+        // A socket-activated service must not be started at boot before its
+        // socket (the shipped app.unit no longer installs it at default.target).
+        assert!(
+            !container
+                .content
+                .lines()
+                .any(|line| line.trim() == "WantedBy=default.target"),
+            "a socket-activated service must not be installed at default.target"
+        );
     }
 
     #[test]
@@ -143,6 +161,12 @@ publish = ["9090:9090"]
         assert!(container.dest.ends_with("app.container"));
         assert!(container.content.contains("PublishPort=9090:9090"));
         assert!(!container.content.contains("[Socket]"));
+        assert!(
+            !container
+                .content
+                .lines()
+                .any(|line| line.trim() == "WantedBy=default.target")
+        );
     }
 
     #[test]
@@ -274,5 +298,54 @@ image = "docker.io/app@sha256:def"
             write(&plan.steps[0]).dest,
             format!("{home}/.config/containers/systemd/app.container")
         );
+    }
+
+    #[test]
+    fn target_user_writes_root_owned_system_units() {
+        let module = QuadletModule;
+        let manifest = manifest_with(
+            r#"
+[[quadlet]]
+name = "traefik"
+template = "app.unit"
+image = "docker.io/traefik:v3.4@sha256:abc"
+socket = ["8443/tcp"]
+"#,
+        );
+        let config = Config {
+            resolved_target: Some(crate::target::TargetUser {
+                name: "appmgr".to_string(),
+                uid: 4711,
+                home: "/home/appmgr".into(),
+            }),
+            ..Config::default()
+        };
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        assert_eq!(plan.steps.len(), 2);
+        let socket = write(&plan.steps[0]);
+        assert_eq!(socket.dest, "/etc/systemd/user/traefik.socket");
+        assert_eq!(socket.owner, None);
+        assert!(!socket.sudo);
+
+        let container = write(&plan.steps[1]);
+        assert_eq!(
+            container.dest,
+            "/etc/containers/systemd/users/4711/traefik.container"
+        );
+        assert_eq!(container.owner, None);
+    }
+
+    #[test]
+    fn target_user_requires_rootless_mode() {
+        let module = QuadletModule;
+        let manifest =
+            manifest_with("[[quadlet]]\nname = \"app\"\nimage = \"docker.io/app@sha256:def\"\n");
+        let config = Config {
+            user_mode: false,
+            target_user: Some("root".to_string()),
+            ..Config::default()
+        };
+        assert!(module.plan("fedora", &manifest, &config).is_err());
     }
 }

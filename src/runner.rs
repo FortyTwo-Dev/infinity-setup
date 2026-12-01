@@ -35,14 +35,14 @@ fn write_step(step: &WriteStep) -> Result<()> {
         run_simple(
             &format!("chmod {mode} {}", step.dest),
             step.sudo,
-            &["chmod", mode, &step.dest],
+            &["chmod", "--", mode, &step.dest],
         )?;
     }
     if let Some(owner) = &step.owner {
         run_simple(
             &format!("chown {owner} {}", step.dest),
             step.sudo,
-            &["chown", owner, &step.dest],
+            &["chown", "--", owner, &step.dest],
         )?;
     }
     Ok(())
@@ -110,4 +110,33 @@ fn check(step: &Step, code: Option<i32>) -> Result<()> {
         return Ok(());
     }
     anyhow::bail!("`{}` failed with exit code {}", step.argv.join(" "), code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("isetup-runner-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn write_step_creates_nested_directories_and_writes_content() {
+        let base = temp_dir("write-step");
+        let dest = base.join("nested").join("dir").join("file.txt");
+        let step = WriteStep {
+            description: "write".into(),
+            dest: dest.to_string_lossy().into_owned(),
+            content: "hello".into(),
+            mode: None,
+            owner: None,
+            sudo: false,
+        };
+
+        write_step(&step).unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "hello");
+    }
 }

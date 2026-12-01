@@ -87,7 +87,7 @@ supported distributions (`useradd`, `usermod`, `groupadd`, `groupdel` and
 | `user-uid` | `name`, `uid` | `usermod -u @{uid} @{name}` | |
 | `user-gid` | `name`, `gid` | `usermod -g @{gid} @{name}` | |
 | `user-home` | `name`, `home` | `usermod -d @{home} -m @{name}` | |
-| `user-chown` | `name`, `home` | `chown -R @{name}: @{home}` | |
+| `user-chown` | `name`, `home` | `chown -Rh -- @{name}: @{home}` | |
 | `user-shell` | `name`, `shell` | `usermod -s @{shell} @{name}` | |
 | `user-groups` | `name`, `groups` | `usermod -aG @{groups} @{name}` | |
 | `user-lock` | `name` | `usermod -L @{name}` | |

@@ -55,6 +55,7 @@ mod tests {
 
     fn manifest_with(spec: PackagesSpec) -> Manifest {
         Manifest {
+            target_user: None,
             packages: spec,
             per_distro: Default::default(),
             variables: Default::default(),
@@ -92,6 +93,7 @@ mod tests {
     fn pacman_plan_skips_autoremove() {
         let module = PackagesModule;
         let manifest = Manifest {
+            target_user: None,
             packages: PackagesSpec {
                 update: false,
                 upgrade: false,

@@ -420,7 +420,10 @@ mod tests {
 
         assert_eq!(plan.steps.len(), 1);
         let step = cmd(&plan.steps[0]);
-        assert_eq!(step.argv, vec!["chown", "-R", "appmgr:", "/home/appmgr"]);
+        assert_eq!(
+            step.argv,
+            vec!["chown", "-Rh", "--", "appmgr:", "/home/appmgr"]
+        );
         assert!(step.sudo);
         assert!(step.allowed_exit_codes.is_empty());
     }

@@ -111,6 +111,19 @@ impl QuadletDirs {
         }
     }
 
+    /// Target mode (ADR-0012): units are root-owned and read by the target's
+    /// rootless manager. Quadlet reads `/etc/containers/systemd/users/<uid>/`
+    /// for that account, and the user managers read `/etc/systemd/user/`.
+    /// Nothing is written into the account's home, so no unprivileged user can
+    /// make root follow a symlink.
+    pub fn target(home: &str, uid: u32) -> Self {
+        QuadletDirs {
+            home: home.to_string(),
+            systemd_dir: "/etc/systemd/user".to_string(),
+            quadlet_dir: format!("/etc/containers/systemd/users/{uid}"),
+        }
+    }
+
     /// Rootful mode (`user_mode = false`): system dirs; `home` stays the
     /// invoking user's home for templates that reference it (e.g. volumes).
     pub fn system(home: &str) -> Self {
@@ -287,6 +300,11 @@ impl ExtractEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Manifest {
+    /// Account targeted by quadlet/systemd for this manifest (ADR-0012).
+    /// Overrides the config's `target_user`; resolved per module with
+    /// `getent passwd`. `None` falls back to the config value, then to the
+    /// invoking user.
+    pub target_user: Option<String>,
     pub packages: PackagesSpec,
     /// Per-distribution overrides, keyed by distro id (e.g. "arch").
     pub per_distro: BTreeMap<String, PackagesSpec>,
@@ -322,6 +340,8 @@ pub struct Manifest {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct RawManifest {
+    #[serde(default)]
+    target_user: Option<String>,
     #[serde(default)]
     packages: RawPackages,
     #[serde(default)]
@@ -439,6 +459,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
     // cross-reference table (@{download.<name>.dest}, @{download[<i>].dest})
     // in one pass.
     let stencil = Manifest {
+        target_user: raw.target_user.clone(),
         packages: base.clone(),
         per_distro: per_distro.clone(),
         variables: raw.variable.clone(),
@@ -538,6 +559,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
     let users = resolve_verb_map(&stencil, &raw.users)?;
 
     Ok(Manifest {
+        target_user: raw.target_user,
         packages: base,
         per_distro,
         variables: raw.variable,
@@ -1823,5 +1845,29 @@ name = "@{variable.svc}"
     fn empty_users_section_is_empty_map() {
         let manifest = parse("[users]\n").unwrap();
         assert!(manifest.users.is_empty());
+    }
+
+    #[test]
+    fn parses_manifest_target_user() {
+        let manifest = parse("target_user = \"appmgr\"\n").unwrap();
+        assert_eq!(manifest.target_user.as_deref(), Some("appmgr"));
+    }
+
+    #[test]
+    fn manifest_target_user_defaults_to_none() {
+        assert!(parse("").unwrap().target_user.is_none());
+    }
+
+    #[test]
+    fn manifest_target_user_must_be_a_string() {
+        assert!(parse("target_user = 1\n").is_err());
+    }
+
+    #[test]
+    fn target_dirs_use_root_owned_system_paths() {
+        let dirs = QuadletDirs::target("/home/appmgr", 4711);
+        assert_eq!(dirs.home, "/home/appmgr");
+        assert_eq!(dirs.systemd_dir, "/etc/systemd/user");
+        assert_eq!(dirs.quadlet_dir, "/etc/containers/systemd/users/4711");
     }
 }

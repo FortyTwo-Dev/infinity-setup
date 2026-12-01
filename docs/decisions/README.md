@@ -16,3 +16,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0009](./ADR-0009-generic-verb-sections.md) | Generic verb sections: `[systemd]` as a verb map | Proposed |
 | [ADR-0010](./ADR-0010-generic-verb-sections-firewalld.md) | Generic verb sections: `[firewalld]` as a verb map | Proposed |
 | [ADR-0011](./ADR-0011-generic-verb-sections-users.md) | Generic verb sections: `[users]` user management | Proposed |
+| [ADR-0012](./ADR-0012-target-user-rootless-units.md) | Target user for rootless quadlet and systemd units | Proposed |
