@@ -1,15 +1,63 @@
+use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
 
-use crate::plan::{Plan, Step};
+use crate::plan::{Plan, Step, WriteStep};
 
 /// Run every step of a plan in order, stopping at the first failure.
 pub fn apply(plan: &Plan) -> Result<()> {
     for step in &plan.steps {
-        run_step(step)?;
+        if let Some(command) = step.as_command() {
+            run_step(command)?;
+        } else if let Some(write) = step.as_write() {
+            write_step(write)?;
+        }
     }
     Ok(())
+}
+
+/// Write a file step: create the parent directories, write the content, then
+/// apply mode and owner when present.
+fn write_step(step: &WriteStep) -> Result<()> {
+    println!("> {} (write {})", step.description, step.dest);
+
+    let dest = Path::new(&step.dest);
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    fs::write(dest, &step.content).with_context(|| format!("writing {}", dest.display()))?;
+
+    if let Some(mode) = &step.mode {
+        run_simple(
+            &format!("chmod {mode} {}", step.dest),
+            step.sudo,
+            &["chmod", mode, &step.dest],
+        )?;
+    }
+    if let Some(owner) = &step.owner {
+        run_simple(
+            &format!("chown {owner} {}", step.dest),
+            step.sudo,
+            &["chown", owner, &step.dest],
+        )?;
+    }
+    Ok(())
+}
+
+/// Run a simple command with an optional `sudo` prefix, stopping on failure.
+fn run_simple(description: &str, sudo: bool, args: &[&str]) -> Result<()> {
+    let step = Step {
+        description: description.to_string(),
+        command: args.join(" "),
+        argv: args.iter().map(|s| (*s).to_string()).collect(),
+        sudo,
+        allowed_exit_codes: vec![],
+    };
+    run_step(&step)
 }
 
 fn run_step(step: &Step) -> Result<()> {

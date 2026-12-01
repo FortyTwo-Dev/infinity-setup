@@ -34,6 +34,7 @@ workflow.
 infinity-setup detect                      # print the detected distribution
 infinity-setup plan <manifest.isetup>       # print what would run
 infinity-setup apply <manifest.isetup>      # actually run it
+infinity-setup check <manifest.isetup>      # validate manifest + templates, run nothing
 ```
 
 Add `--distro <id>` to `plan`/`apply` to override the detected distribution.

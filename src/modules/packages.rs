@@ -19,6 +19,10 @@ impl PackagesModule {
 }
 
 impl Module for PackagesModule {
+    fn name(&self) -> &str {
+        "packages"
+    }
+
     fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
         let templates = self.templates()?;
         let distro = templates
@@ -27,7 +31,7 @@ impl Module for PackagesModule {
 
         let spec = manifest.packages_for(distro_id);
         let values = spec.verb_values();
-        let steps = templates.steps_for(distro, &values);
+        let steps = templates.steps_for(distro, &values)?;
 
         Ok(Plan { steps })
     }
@@ -36,6 +40,10 @@ impl Module for PackagesModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cmd(step: &crate::plan::PlanStep) -> &crate::plan::Step {
+        step.as_command().expect("expected a command step")
+    }
     use crate::manifest::PackagesSpec;
 
     fn spec(update: bool, install: &[&str]) -> PackagesSpec {
@@ -56,6 +64,7 @@ mod tests {
             downloads: Vec::new(),
             extracts: Vec::new(),
             files: Vec::new(),
+            quadlets: Vec::new(),
             refs: Default::default(),
         }
     }
@@ -67,14 +76,14 @@ mod tests {
         let plan = module.plan("fedora", &manifest).unwrap();
 
         assert_eq!(plan.steps.len(), 2);
-        assert_eq!(plan.steps[0].argv, vec!["dnf", "check-update"]);
-        assert_eq!(plan.steps[0].allowed_exit_codes, vec![100]);
-        assert!(!plan.steps[0].sudo);
+        assert_eq!(cmd(&plan.steps[0]).argv, vec!["dnf", "check-update"]);
+        assert_eq!(cmd(&plan.steps[0]).allowed_exit_codes, vec![100]);
+        assert!(!cmd(&plan.steps[0]).sudo);
         assert_eq!(
-            plan.steps[1].argv,
+            cmd(&plan.steps[1]).argv,
             vec!["dnf", "install", "-y", "git", "curl"]
         );
-        assert!(plan.steps[1].sudo);
+        assert!(cmd(&plan.steps[1]).sudo);
     }
 
     #[test]
@@ -93,6 +102,7 @@ mod tests {
             downloads: Vec::new(),
             extracts: Vec::new(),
             files: Vec::new(),
+            quadlets: Vec::new(),
             refs: Default::default(),
         };
         let plan = module.plan("arch", &manifest).unwrap();
@@ -105,7 +115,7 @@ mod tests {
         let manifest = manifest_with(spec(false, &["git"]));
         let plan = module.plan("arch", &manifest).unwrap();
         assert_eq!(
-            plan.steps[0].argv,
+            cmd(&plan.steps[0]).argv,
             vec!["pacman", "-S", "--noconfirm", "git"]
         );
     }

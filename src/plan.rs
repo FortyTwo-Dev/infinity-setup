@@ -35,10 +35,59 @@ impl fmt::Display for Step {
     }
 }
 
+/// A file to write, plus the metadata applied after writing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteStep {
+    pub description: String,
+    pub dest: String,
+    pub content: String,
+    pub mode: Option<String>,
+    pub owner: Option<String>,
+    pub sudo: bool,
+}
+
+/// One action of a plan: run a command, or write a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanStep {
+    Command(Step),
+    Write(WriteStep),
+}
+
+impl PlanStep {
+    /// The inner command step, when this is one.
+    pub fn as_command(&self) -> Option<&Step> {
+        match self {
+            PlanStep::Command(step) => Some(step),
+            PlanStep::Write(_) => None,
+        }
+    }
+
+    /// The inner write step, when this is one.
+    pub fn as_write(&self) -> Option<&WriteStep> {
+        match self {
+            PlanStep::Write(write) => Some(write),
+            PlanStep::Command(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for PlanStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PlanStep::Command(step) => write!(f, "{step}"),
+            PlanStep::Write(write) => {
+                let sudo = if write.sudo { " [sudo]" } else { "" };
+                writeln!(f, "  - {}{}", write.description, sudo)?;
+                writeln!(f, "      write {}", write.dest)
+            }
+        }
+    }
+}
+
 /// An ordered list of steps ready to be applied.
 #[derive(Debug, Default)]
 pub struct Plan {
-    pub steps: Vec<Step>,
+    pub steps: Vec<PlanStep>,
 }
 
 impl Plan {
@@ -68,15 +117,57 @@ mod tests {
     #[test]
     fn plan_reports_steps() {
         let plan = Plan {
-            steps: vec![Step {
+            steps: vec![PlanStep::Command(Step {
                 description: "Install packages".into(),
                 command: "dnf install".into(),
                 argv: vec!["dnf".into(), "install".into()],
                 sudo: true,
                 allowed_exit_codes: vec![],
-            }],
+            })],
         };
         assert!(!plan.is_empty());
+    }
+
+    #[test]
+    fn plan_step_exposes_command_variant() {
+        let step = PlanStep::Command(Step {
+            description: String::new(),
+            command: "true".into(),
+            argv: vec!["true".into()],
+            sudo: false,
+            allowed_exit_codes: vec![],
+        });
+        assert_eq!(step.as_command().unwrap().argv, vec!["true"]);
+
+        let write = PlanStep::Write(WriteStep {
+            description: "Write unit".into(),
+            dest: "/tmp/x.unit".into(),
+            content: "[Unit]".into(),
+            mode: Some("644".into()),
+            owner: None,
+            sudo: false,
+        });
+        assert!(write.as_command().is_none());
+        let PlanStep::Write(w) = &write else {
+            panic!("expected a write step")
+        };
+        assert_eq!(w.dest, "/tmp/x.unit");
+        assert_eq!(w.mode.as_deref(), Some("644"));
+    }
+
+    #[test]
+    fn write_step_displays_dest() {
+        let step = PlanStep::Write(WriteStep {
+            description: "Traefik socket unit".into(),
+            dest: "/home/u/.config/containers/systemd/traefik.socket".into(),
+            content: String::new(),
+            mode: None,
+            owner: None,
+            sudo: false,
+        });
+        let shown = step.to_string();
+        assert!(shown.contains("Traefik socket unit"));
+        assert!(shown.contains("write /home/u/.config/containers/systemd/traefik.socket"));
     }
 
     #[test]

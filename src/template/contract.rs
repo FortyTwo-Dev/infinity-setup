@@ -9,6 +9,8 @@ use serde::Deserialize;
 pub enum VerbKind {
     Flag,
     List,
+    /// Render a multi-line file instead of a one-line command.
+    Template,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +72,7 @@ pub fn parse(content: &str) -> Result<Contract> {
             let kind = match verb.kind.as_str() {
                 "flag" => VerbKind::Flag,
                 "list" => VerbKind::List,
+                "template" => VerbKind::Template,
                 other => bail!("unknown verb kind for `{name}`: {other}"),
             };
             Ok((name, kind))
@@ -132,5 +135,13 @@ kind = "list"
     fn rejects_unknown_verb_kind() {
         let content = "name = \"packages\"\norder = []\n\n[verbs.foo]\nkind = \"nope\"\n";
         assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn parses_template_verb_kind() {
+        let content =
+            "name = \"quadlet\"\norder = [\"socket\"]\n\n[verbs.socket]\nkind = \"template\"\n";
+        let contract = parse(content).unwrap();
+        assert_eq!(contract.verbs["socket"], VerbKind::Template);
     }
 }

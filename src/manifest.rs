@@ -70,6 +70,113 @@ impl FileOp {
     }
 }
 
+/// One `[[quadlet]]` entry: a containerized service deployed as quadlet unit
+/// files rendered from `template` (default `<name>.unit`). String fields are
+/// stored with all `{...}` references resolved at parse time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuadletEntry {
+    pub name: String,
+    pub template: String,
+    pub image: String,
+    /// Socket-activation listeners, e.g. `"8080"`, `"8443/tcp"`, `"8443/udp"`.
+    pub socket: Vec<String>,
+    /// Host:container port publications, e.g. `"8080:8080"`.
+    pub publish: Vec<String>,
+    pub volume: Vec<String>,
+    pub env_file: Vec<String>,
+}
+
+impl QuadletEntry {
+    /// The template item for this entry: the `{placeholders}` available to the
+    /// `.unit` template, with list fields pre-rendered as text blocks so the
+    /// template stays loop-free. `home` is the invoking user's home directory.
+    pub fn item(&self, home: &str) -> BTreeMap<String, String> {
+        let mut item = BTreeMap::new();
+        item.insert("name".to_string(), self.name.clone());
+        item.insert("home".to_string(), home.to_string());
+        item.insert("image".to_string(), self.image.clone());
+        item.insert("container_name".to_string(), self.name.clone());
+        item.insert(
+            "listen_lines".to_string(),
+            render_listen_lines(&self.socket),
+        );
+        item.insert(
+            "publish_lines".to_string(),
+            self.publish
+                .iter()
+                .map(|p| format!("PublishPort={p}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        item.insert(
+            "volume_lines".to_string(),
+            self.volume
+                .iter()
+                .map(|v| format!("Volume={v}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        item.insert(
+            "env_file_lines".to_string(),
+            self.env_file
+                .iter()
+                .map(|e| format!("EnvironmentFile={e}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        item
+    }
+}
+
+/// Render socket entries as `[Socket]` lines: `8080` and `8443/tcp` become
+/// `ListenStream=…`, `8443/udp` becomes `ListenDatagram=…`.
+fn render_listen_lines(socket: &[String]) -> String {
+    socket
+        .iter()
+        .map(|s| {
+            if s.ends_with("/udp") {
+                format!("ListenDatagram={}", s.trim_end_matches("/udp"))
+            } else {
+                format!("ListenStream={}", s.trim_end_matches("/tcp"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Validate a raw quadlet entry: unit name charset, digest-pinned image,
+/// socket entries as `port[/tcp|/udp]`.
+fn validate_quadlet(name: &str, image: &str, socket: &[String]) -> Result<()> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        bail!("invalid quadlet unit name: `{name}` (expected [a-zA-Z0-9_.-]+)");
+    }
+    if !image.contains("@sha256:") {
+        bail!(
+            "quadlet `{name}`: image must be pinned by digest (`{image}` -> `<image>@sha256:<digest>`)"
+        );
+    }
+    for s in socket {
+        let (port, proto) = match s.split_once('/') {
+            Some((p, pr)) => (p, Some(pr)),
+            None => (s.as_str(), None),
+        };
+        let port_ok = port.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p));
+        if !port_ok {
+            bail!("quadlet `{name}`: invalid socket port in `{s}`");
+        }
+        if let Some(pr) = proto
+            && !matches!(pr, "tcp" | "udp")
+        {
+            bail!("quadlet `{name}`: invalid socket protocol in `{s}` (expected tcp|udp)");
+        }
+    }
+    Ok(())
+}
+
 /// Archive format detected for an extract entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
@@ -132,6 +239,8 @@ pub struct Manifest {
     pub extracts: Vec<ExtractEntry>,
     /// File entries from `[[file]]` tables.
     pub files: Vec<FileEntry>,
+    /// Quadlet entries from `[[quadlet]]` tables.
+    pub quadlets: Vec<QuadletEntry>,
     /// Cross-references resolved at parse time, e.g. `download.rustup.dest`
     /// or `download[0].dest` pointing at the resolved `dest` of a download.
     pub refs: BTreeMap<String, String>,
@@ -149,6 +258,8 @@ struct RawManifest {
     extract: Vec<RawExtract>,
     #[serde(default)]
     file: Vec<RawFile>,
+    #[serde(default)]
+    quadlet: Vec<RawQuadlet>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -174,6 +285,21 @@ struct RawFile {
     op: FileOp,
     mode: Option<String>,
     owner: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawQuadlet {
+    name: String,
+    template: Option<String>,
+    image: String,
+    #[serde(default)]
+    socket: Vec<String>,
+    #[serde(default)]
+    publish: Vec<String>,
+    #[serde(default)]
+    volume: Vec<String>,
+    #[serde(default)]
+    env_file: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -226,6 +352,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         downloads: Vec::new(),
         extracts: Vec::new(),
         files: Vec::new(),
+        quadlets: Vec::new(),
         refs: BTreeMap::new(),
     };
 
@@ -279,6 +406,32 @@ pub fn parse(content: &str) -> Result<Manifest> {
         });
     }
 
+    // Quadlet entries resolve last: they may reference download dests too.
+    let mut quadlets = Vec::new();
+    for q in &raw.quadlet {
+        let template = q
+            .template
+            .clone()
+            .map(|t| stencil.resolve(&t))
+            .transpose()?
+            .unwrap_or_else(|| format!("{}.unit", q.name));
+        let image = stencil.resolve(&q.image)?;
+        let socket = resolve_list(&stencil, &q.socket)?;
+        let publish = resolve_list(&stencil, &q.publish)?;
+        let volume = resolve_list(&stencil, &q.volume)?;
+        let env_file = resolve_list(&stencil, &q.env_file)?;
+        validate_quadlet(&q.name, &image, &socket)?;
+        quadlets.push(QuadletEntry {
+            name: q.name.clone(),
+            template,
+            image,
+            socket,
+            publish,
+            volume,
+            env_file,
+        });
+    }
+
     Ok(Manifest {
         packages: base,
         per_distro,
@@ -286,8 +439,14 @@ pub fn parse(content: &str) -> Result<Manifest> {
         downloads,
         extracts,
         files,
+        quadlets,
         refs,
     })
+}
+
+/// Resolve `{...}` references in every item of a list field.
+fn resolve_list(stencil: &Manifest, list: &[String]) -> Result<Vec<String>> {
+    list.iter().map(|s| stencil.resolve(s)).collect()
 }
 
 /// A `mkdir` entry takes no `source`; every other op requires one.
@@ -901,5 +1060,125 @@ owner = "root"
     fn file_items_empty_when_no_file_entries() {
         let manifest = parse("").unwrap();
         assert!(manifest.file_items().is_empty());
+    }
+
+    #[test]
+    fn parses_quadlet_entry_with_default_template() {
+        let content = r#"
+[[quadlet]]
+name = "traefik"
+image = "docker.io/traefik:v3.4@sha256:abc123"
+socket = ["8080", "8443/tcp", "8443/udp"]
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.quadlets.len(), 1);
+        let q = &manifest.quadlets[0];
+        assert_eq!(q.name, "traefik");
+        assert_eq!(q.template, "traefik.unit");
+        assert_eq!(q.image, "docker.io/traefik:v3.4@sha256:abc123");
+        assert_eq!(q.socket, vec!["8080", "8443/tcp", "8443/udp"]);
+        assert!(q.publish.is_empty());
+    }
+
+    #[test]
+    fn quadlet_template_can_be_overridden() {
+        let content = r#"
+[[quadlet]]
+name = "traefik"
+template = "web.unit"
+image = "docker.io/traefik:v3.4@sha256:abc"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(manifest.quadlets[0].template, "web.unit");
+    }
+
+    #[test]
+    fn quadlet_image_without_digest_errors() {
+        let content = r#"
+[[quadlet]]
+name = "traefik"
+image = "docker.io/traefik:v3.4"
+"#;
+        let err = parse(content).unwrap_err();
+        assert!(err.to_string().contains("@sha256:"), "got: {err}");
+    }
+
+    #[test]
+    fn quadlet_invalid_name_errors() {
+        let content = r#"
+[[quadlet]]
+name = "bad name!"
+image = "docker.io/x@sha256:abc"
+"#;
+        assert!(parse(content).is_err());
+    }
+
+    #[test]
+    fn quadlet_invalid_socket_errors() {
+        for socket in ["0", "99999", "8443/sctp", "abc"] {
+            let content = format!(
+                "[[quadlet]]\nname = \"t\"\nimage = \"docker.io/x@sha256:a\"\nsocket = [\"{socket}\"]\n"
+            );
+            assert!(parse(&content).is_err(), "socket {socket} must fail");
+        }
+    }
+
+    #[test]
+    fn quadlet_fields_resolve_references() {
+        let content = r#"
+[variable]
+registry = "docker.io"
+
+[[download]]
+name = "cfg"
+url = "https://x/cfg.yml"
+dest = "/tmp/cfg.yml"
+
+[[quadlet]]
+name = "app"
+image = "{variable.registry}/app@sha256:abc"
+env_file = ["{download.cfg.dest}"]
+"#;
+        let manifest = parse(content).unwrap();
+        let q = &manifest.quadlets[0];
+        assert_eq!(q.image, "docker.io/app@sha256:abc");
+        assert_eq!(q.env_file, vec!["/tmp/cfg.yml"]);
+    }
+
+    #[test]
+    fn quadlet_item_pre_renders_blocks() {
+        let manifest = parse(
+            r#"
+[[quadlet]]
+name = "traefik"
+image = "docker.io/traefik:v3.4@sha256:abc"
+socket = ["8080", "8443/tcp", "8443/udp"]
+publish = ["9090:9090"]
+volume = ["traefik-data:/data:ro"]
+env_file = ["/etc/traefik.env"]
+"#,
+        )
+        .unwrap();
+        let item = manifest.quadlets[0].item("/home/test");
+        assert_eq!(item["name"], "traefik");
+        assert_eq!(item["home"], "/home/test");
+        assert_eq!(item["container_name"], "traefik");
+        assert_eq!(item["image"], "docker.io/traefik:v3.4@sha256:abc");
+        assert_eq!(
+            item["listen_lines"],
+            "ListenStream=8080\nListenStream=8443\nListenDatagram=8443"
+        );
+        assert_eq!(item["publish_lines"], "PublishPort=9090:9090");
+        assert_eq!(item["volume_lines"], "Volume=traefik-data:/data:ro");
+        assert_eq!(item["env_file_lines"], "EnvironmentFile=/etc/traefik.env");
+    }
+
+    #[test]
+    fn quadlet_item_empty_lists_render_empty_blocks() {
+        let manifest =
+            parse("[[quadlet]]\nname = \"app\"\nimage = \"docker.io/app@sha256:abc\"\n").unwrap();
+        let item = manifest.quadlets[0].item("/home/test");
+        assert_eq!(item["listen_lines"], "");
+        assert_eq!(item["publish_lines"], "");
     }
 }

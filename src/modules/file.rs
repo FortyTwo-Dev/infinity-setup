@@ -20,6 +20,10 @@ impl FileModule {
 }
 
 impl Module for FileModule {
+    fn name(&self) -> &str {
+        "file"
+    }
+
     fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
         let templates = self.templates()?;
         let distro = templates
@@ -38,7 +42,7 @@ impl Module for FileModule {
             }
         }
 
-        let steps = templates.steps_for(distro, &values);
+        let steps = templates.steps_for(distro, &values)?;
         Ok(Plan { steps })
     }
 }
@@ -46,6 +50,10 @@ impl Module for FileModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cmd(step: &crate::plan::PlanStep) -> &crate::plan::Step {
+        step.as_command().expect("expected a command step")
+    }
     use crate::manifest::{FileEntry, FileOp};
 
     fn manifest_with(files: Vec<FileEntry>) -> Manifest {
@@ -91,8 +99,11 @@ mod tests {
         let plan = module.plan("fedora", &manifest).unwrap();
 
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].argv, vec!["cp", "-r", "/tmp/a", "/tmp/b"]);
-        assert!(!plan.steps[0].sudo);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["cp", "-r", "/tmp/a", "/tmp/b"]
+        );
+        assert!(!cmd(&plan.steps[0]).sudo);
     }
 
     #[test]
@@ -108,7 +119,7 @@ mod tests {
         let plan = module.plan("debian", &manifest).unwrap();
 
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].argv, vec!["mv", "/tmp/a", "/tmp/b"]);
+        assert_eq!(cmd(&plan.steps[0]).argv, vec!["mv", "/tmp/a", "/tmp/b"]);
     }
 
     #[test]
@@ -125,7 +136,7 @@ mod tests {
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(
-            plan.steps[0].argv,
+            cmd(&plan.steps[0]).argv,
             vec!["ln", "-sfn", "/tmp/target", "/tmp/link"]
         );
     }
@@ -137,7 +148,7 @@ mod tests {
         let plan = module.plan("ubuntu", &manifest).unwrap();
 
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].argv, vec!["mkdir", "-p", "/tmp/newdir"]);
+        assert_eq!(cmd(&plan.steps[0]).argv, vec!["mkdir", "-p", "/tmp/newdir"]);
     }
 
     #[test]
@@ -153,8 +164,11 @@ mod tests {
         let plan = module.plan("fedora", &manifest).unwrap();
 
         assert_eq!(plan.steps.len(), 2);
-        assert_eq!(plan.steps[0].argv, vec!["cp", "-r", "/tmp/a", "/tmp/b"]);
-        assert_eq!(plan.steps[1].argv, vec!["chmod", "755", "/tmp/b"]);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["cp", "-r", "/tmp/a", "/tmp/b"]
+        );
+        assert_eq!(cmd(&plan.steps[1]).argv, vec!["chmod", "755", "/tmp/b"]);
     }
 
     #[test]
@@ -170,8 +184,11 @@ mod tests {
         let plan = module.plan("fedora", &manifest).unwrap();
 
         assert_eq!(plan.steps.len(), 2);
-        assert_eq!(plan.steps[1].argv, vec!["chown", "root:root", "/tmp/b"]);
-        assert!(plan.steps[1].sudo);
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["chown", "root:root", "/tmp/b"]
+        );
+        assert!(cmd(&plan.steps[1]).sudo);
     }
 
     #[test]
@@ -192,10 +209,13 @@ mod tests {
         let plan = module.plan("fedora", &manifest).unwrap();
 
         assert_eq!(plan.steps.len(), 4);
-        assert_eq!(plan.steps[0].argv, vec!["mkdir", "-p", "/tmp/dir"]);
-        assert_eq!(plan.steps[1].argv, vec!["cp", "-r", "/tmp/a", "/tmp/b"]);
-        assert_eq!(plan.steps[2].argv, vec!["chmod", "644", "/tmp/b"]);
-        assert_eq!(plan.steps[3].argv, vec!["chown", "root", "/tmp/b"]);
+        assert_eq!(cmd(&plan.steps[0]).argv, vec!["mkdir", "-p", "/tmp/dir"]);
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["cp", "-r", "/tmp/a", "/tmp/b"]
+        );
+        assert_eq!(cmd(&plan.steps[2]).argv, vec!["chmod", "644", "/tmp/b"]);
+        assert_eq!(cmd(&plan.steps[3]).argv, vec!["chown", "root", "/tmp/b"]);
     }
 
     #[test]
@@ -222,11 +242,11 @@ mode = "755"
 
         assert_eq!(plan.steps.len(), 2);
         assert_eq!(
-            plan.steps[0].argv,
+            cmd(&plan.steps[0]).argv,
             vec!["cp", "-r", "/tmp/dl/app.bin", "/tmp/dl/app-copy.bin"]
         );
         assert_eq!(
-            plan.steps[1].argv,
+            cmd(&plan.steps[1]).argv,
             vec!["chmod", "755", "/tmp/dl/app-copy.bin"]
         );
     }
