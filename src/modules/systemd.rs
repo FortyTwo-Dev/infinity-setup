@@ -207,4 +207,100 @@ mod tests {
             vec!["systemctl", "--user", "restart", "c.service"]
         );
     }
+
+    #[test]
+    fn enable_list_renders_systemctl_user_enable() {
+        let module = SystemdModule;
+        let manifest = manifest_with("[systemd]\nenable = [\"a.service\", \"b.socket\"]\n");
+        let plan = module.plan("fedora", &manifest, &user_config()).unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["systemctl", "--user", "enable", "a.service", "b.socket"]
+        );
+        assert!(!cmd(&plan.steps[0]).sudo);
+    }
+
+    #[test]
+    fn rootful_enable_uses_system_manager_under_sudo() {
+        let module = SystemdModule;
+        let manifest = manifest_with("[systemd]\nenable = [\"a.service\"]\n");
+        let plan = module.plan("fedora", &manifest, &rootful_config()).unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["systemctl", "enable", "a.service"]
+        );
+        assert!(cmd(&plan.steps[0]).sudo);
+    }
+
+    #[test]
+    fn all_contract_verbs_render_in_contract_order() {
+        let module = SystemdModule;
+        // Declared in reverse contract order on purpose.
+        let manifest = manifest_with(
+            "[systemd]\ndisable = [\"f.service\"]\nstop = [\"e.socket\"]\nrestart = [\"d.service\"]\nstart = [\"c.socket\"]\nenable = [\"b.service\"]\nreload = true\n",
+        );
+        let plan = module.plan("fedora", &manifest, &user_config()).unwrap();
+
+        let commands: Vec<String> = plan.steps.iter().map(|s| cmd(s).command.clone()).collect();
+        assert_eq!(
+            commands,
+            vec![
+                "systemctl --user daemon-reload",
+                "systemctl --user enable b.service",
+                "systemctl --user start c.socket",
+                "systemctl --user restart d.service",
+                "systemctl --user stop e.socket",
+                "systemctl --user disable f.service",
+            ]
+        );
+    }
+
+    #[test]
+    fn custom_verb_from_custom_templates_dir_needs_no_rust_change() {
+        // ADR-0009 + ADR-0006: a custom templates_dir declares its own verbs;
+        // the module renders them without any Rust change.
+        let dir =
+            std::env::temp_dir().join(format!("isetup-systemd-custom-{}", std::process::id()));
+        let module_dir = dir.join("systemd");
+        std::fs::create_dir_all(&module_dir).unwrap();
+        std::fs::write(
+            module_dir.join("contract.toml"),
+            "name = \"systemd\"\norder = [\"mask\"]\n\n\
+             [[distros]]\nid = \"fedora\"\nmanager = \"systemd\"\ntemplate = \"system.sh\"\ndetect = [\"fedora\"]\n\n\
+             [verbs.mask]\nkind = \"list\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            module_dir.join("user.sh"),
+            "# @verb: mask\nsystemctl --user mask @{packages}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            module_dir.join("system.sh"),
+            "# @verb: mask\n# @requires: sudo\nsystemctl mask @{packages}\n",
+        )
+        .unwrap();
+
+        let config = Config {
+            templates_dir: dir.clone(),
+            ..Config::default()
+        };
+        let manifest = manifest_with("[systemd]\nmask = [\"x.service\"]\n");
+        let plan = SystemdModule.plan("fedora", &manifest, &config).unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["systemctl", "--user", "mask", "x.service"]
+        );
+
+        // A verb the custom contract does not declare still errors.
+        let manifest = manifest_with("[systemd]\nstart = [\"x.service\"]\n");
+        assert!(SystemdModule.plan("fedora", &manifest, &config).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
