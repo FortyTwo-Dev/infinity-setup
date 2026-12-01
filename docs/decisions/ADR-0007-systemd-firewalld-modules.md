@@ -3,10 +3,10 @@
 - **Status** : `deprecated`
 - **Date** : 2026-12-01
 
-> Superseded by ADR-0009 for the `[systemd]` section shape: the section is
-> now a generic verb map (`BTreeMap<String, VerbValue>`), not the fixed
-> `SystemdSpec` struct this ADR describes. The firewalld part of this ADR
-> stays relevant.
+> Superseded by ADR-0009 for the `[systemd]` section shape and by ADR-0010
+> for the `[firewalld]` section shape: both sections are now generic verb maps
+> (`BTreeMap<String, VerbValue>`), not the fixed `SystemdSpec` /
+> `FirewalldSpec` structs this ADR describes.
 
 ## Validation
 
