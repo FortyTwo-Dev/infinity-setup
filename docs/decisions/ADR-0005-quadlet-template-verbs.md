@@ -1,7 +1,11 @@
 # ADR-0005 : Quadlet units generated from template verbs
 
-- **Status** : `proposed`
+- **Status** : `deprecated`
 - **Date** : 2026-12-01
+
+> Superseded by ADR-0008 for the placeholder syntax: strict template
+> placeholders (body, `@dest`, `@description`) are now written `@{name}`,
+> not `{name}`.
 
 ## Validation
 
