@@ -35,7 +35,7 @@ impl Module for DownloadModule {
         values.insert("fetch".to_string(), VerbValue::Items(items.clone()));
         values.insert("verify".to_string(), VerbValue::Items(items));
 
-        let steps = templates.steps_for(distro, &values);
+        let steps = templates.steps_for(distro, &values)?;
         Ok(Plan { steps })
     }
 }
@@ -43,6 +43,10 @@ impl Module for DownloadModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cmd(step: &crate::plan::PlanStep) -> &crate::plan::Step {
+        step.as_command().expect("expected a command step")
+    }
     use crate::manifest::DownloadEntry;
 
     fn manifest_with(downloads: Vec<DownloadEntry>) -> Manifest {
@@ -89,11 +93,11 @@ mod tests {
 
         assert_eq!(plan.steps.len(), 2);
         assert_eq!(
-            plan.steps[0].argv,
+            cmd(&plan.steps[0]).argv,
             vec!["curl", "-fSL", "-o", "/tmp/f", "https://example.com/f"]
         );
         assert_eq!(
-            plan.steps[1].argv,
+            cmd(&plan.steps[1]).argv,
             vec!["echo", "abc123", "/tmp/f", "|", "sha256sum", "-c", "-"]
         );
     }
@@ -105,7 +109,7 @@ mod tests {
         let plan = module.plan("fedora", &manifest).unwrap();
 
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].argv[0], "curl");
+        assert_eq!(cmd(&plan.steps[0]).argv[0], "curl");
     }
 
     #[test]
@@ -119,9 +123,9 @@ mod tests {
 
         // contract order is [fetch, verify]: all fetches first, then verifies
         assert_eq!(plan.steps.len(), 3);
-        assert_eq!(plan.steps[0].argv[4], "https://a");
-        assert_eq!(plan.steps[1].argv[4], "https://b");
-        assert_eq!(plan.steps[2].argv[1], "aaa");
+        assert_eq!(cmd(&plan.steps[0]).argv[4], "https://a");
+        assert_eq!(cmd(&plan.steps[1]).argv[4], "https://b");
+        assert_eq!(cmd(&plan.steps[2]).argv[1], "aaa");
     }
 
     #[test]

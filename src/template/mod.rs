@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 
-use crate::plan::Step;
+use crate::plan::{PlanStep, Step};
 use crate::template::contract::{Contract, DistroSpec, VerbKind};
 use crate::template::verbs::{Verb, parse};
 
@@ -71,13 +71,29 @@ impl TemplateSet {
     /// Assemble concrete steps for a distribution, following the contract
     /// order. Verbs missing from the template (e.g. `autoremove` on pacman) are
     /// silently skipped, as are inactive flags, empty lists and items whose
-    /// fields do not cover every placeholder of the command.
+    /// fields do not cover every placeholder of the command. Template verbs
+    /// are strict: an unknown placeholder, a missing `@dest` or an empty body
+    /// is an error.
     pub fn steps_for(
         &self,
         distro: &DistroSpec,
         values: &BTreeMap<String, VerbValue>,
-    ) -> Vec<Step> {
-        let verbs = self.templates.get(&distro.template);
+    ) -> Result<Vec<PlanStep>> {
+        let template = distro.template.clone();
+        self.steps_for_in(&template, values)
+    }
+
+    /// Same as [`TemplateSet::steps_for`], but renders the verbs of an explicit
+    /// template file (used when a manifest entry selects its own template).
+    pub fn steps_for_in(
+        &self,
+        template: &str,
+        values: &BTreeMap<String, VerbValue>,
+    ) -> Result<Vec<PlanStep>> {
+        let verbs = self
+            .templates
+            .get(template)
+            .ok_or_else(|| anyhow!("unknown template file: {template}"))?;
 
         let mut steps = Vec::new();
         for name in &self.contract.order {
@@ -87,36 +103,45 @@ impl TemplateSet {
             let Some(value) = values.get(name) else {
                 continue;
             };
-            let Some(verb) = verbs.and_then(|v| v.get(name)) else {
+            let Some(verb) = verbs.get(name) else {
                 continue;
             };
-            steps.extend(steps_for_verb(name, *kind, value, verb));
+            steps.extend(steps_for_verb(name, template, *kind, value, verb)?);
         }
-        steps
+        Ok(steps)
     }
 }
 
 /// Build the steps for one verb. A `List` value yields a single step whose
 /// `{packages}` placeholder expands to the whole list; an `Items` value yields
 /// one step per item, each item's fields substituting the `{placeholders}`.
-fn steps_for_verb(name: &str, kind: VerbKind, value: &VerbValue, verb: &Verb) -> Vec<Step> {
+fn steps_for_verb(
+    name: &str,
+    template: &str,
+    kind: VerbKind,
+    value: &VerbValue,
+    verb: &Verb,
+) -> Result<Vec<PlanStep>> {
+    if kind == VerbKind::Template {
+        return render_template(name, template, value, verb);
+    }
     if verb.command.trim().is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     let description = verb.description.clone().unwrap_or_else(|| name.to_string());
     let make = |command: String| {
         let argv = command.split_whitespace().map(str::to_string).collect();
-        Step {
+        PlanStep::Command(Step {
             description: description.clone(),
             command,
             argv,
             sudo: verb.sudo,
             allowed_exit_codes: verb.exit_codes.clone(),
-        }
+        })
     };
 
-    match (kind, value) {
+    let steps = match (kind, value) {
         (VerbKind::Flag, VerbValue::Flag(true)) => {
             vec![make(verb.command.clone())]
         }
@@ -131,7 +156,69 @@ fn steps_for_verb(name: &str, kind: VerbKind, value: &VerbValue, verb: &Verb) ->
             .filter_map(|item| substitute(&verb.command, item).map(make))
             .collect(),
         _ => Vec::new(),
+    };
+    Ok(steps)
+}
+
+/// Render a `template` verb: one `WriteStep` per item, with the body and the
+/// `@dest` path substituted from the item's fields. Strict: an unknown
+/// placeholder, a missing `@dest` or an empty body is a hard error.
+fn render_template(
+    name: &str,
+    template: &str,
+    value: &VerbValue,
+    verb: &Verb,
+) -> Result<Vec<PlanStep>> {
+    let VerbValue::Items(items) = value else {
+        return Ok(Vec::new());
+    };
+    let dest_tpl = verb
+        .dest
+        .as_ref()
+        .ok_or_else(|| anyhow!("template verb `{name}` in `{template}` has no @dest"))?;
+    if verb.body.trim().is_empty() {
+        bail!("template verb `{name}` in `{template}` has an empty body");
     }
+
+    let description = verb.description.clone().unwrap_or_else(|| name.to_string());
+    let mut steps = Vec::new();
+    for item in items {
+        let content = substitute_text(&verb.body, item)
+            .map_err(|e| anyhow!("template verb `{name}` in `{template}`: {e}"))?;
+        let dest = substitute_text(dest_tpl, item)
+            .map_err(|e| anyhow!("template verb `{name}` in `{template}` @dest: {e}"))?;
+        steps.push(PlanStep::Write(crate::plan::WriteStep {
+            description: description.clone(),
+            dest,
+            content,
+            mode: item.get("mode").cloned(),
+            owner: item.get("owner").cloned(),
+            sudo: verb.sudo,
+        }));
+    }
+    Ok(steps)
+}
+
+/// Substitute each `{key}` placeholder in `text` with the matching value of
+/// `subs`, wherever it appears (not only as a whole word). Errors on an
+/// unclosed `{` or an unknown placeholder, naming the key.
+pub fn substitute_text(text: &str, subs: &BTreeMap<String, String>) -> Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let Some(close) = rest[start..].find('}') else {
+            bail!("unclosed `{{` in template text: {text}");
+        };
+        let key = &rest[start + 1..start + close];
+        let value = subs
+            .get(key)
+            .ok_or_else(|| anyhow!("unknown placeholder {{{key}}}"))?;
+        out.push_str(value);
+        rest = &rest[start + close + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 /// Substitute each `{key}` placeholder in `command` with the matching value of
@@ -154,6 +241,10 @@ fn substitute(command: &str, subs: &BTreeMap<String, String>) -> Option<String> 
 mod tests {
     use super::*;
 
+    fn cmd(step: &PlanStep) -> &Step {
+        step.as_command().expect("expected a command step")
+    }
+
     fn set() -> TemplateSet {
         let contract = contract::parse(
             "name = \"packages\"\norder = [\"update\", \"install\", \"autoremove\"]\n\n\
@@ -174,6 +265,8 @@ mod tests {
                 sudo: true,
                 exit_codes: vec![],
                 command: "dnf install -y {packages}".into(),
+                dest: None,
+                body: "dnf install -y {packages}".into(),
             },
         );
         verbs.insert(
@@ -184,6 +277,8 @@ mod tests {
                 sudo: false,
                 exit_codes: vec![100],
                 command: "dnf check-update".into(),
+                dest: None,
+                body: "dnf check-update".into(),
             },
         );
         templates.insert("dnf.sh".to_string(), verbs);
@@ -208,11 +303,14 @@ mod tests {
     fn assembles_steps_in_contract_order() {
         let set = set();
         let distro = set.distro("fedora").unwrap();
-        let steps = set.steps_for(distro, &values());
+        let steps = set.steps_for(distro, &values()).unwrap();
 
         assert_eq!(steps.len(), 2);
-        assert_eq!(steps[0].argv, vec!["dnf", "check-update"]);
-        assert_eq!(steps[1].argv, vec!["dnf", "install", "-y", "git", "curl"]);
+        assert_eq!(cmd(&steps[0]).argv, vec!["dnf", "check-update"]);
+        assert_eq!(
+            cmd(&steps[1]).argv,
+            vec!["dnf", "install", "-y", "git", "curl"]
+        );
     }
 
     #[test]
@@ -238,7 +336,7 @@ mod tests {
         values.insert("install".to_string(), VerbValue::List(vec![]));
 
         let distro = set.distro("fedora").unwrap();
-        assert!(set.steps_for(distro, &values).is_empty());
+        assert!(set.steps_for(distro, &values).unwrap().is_empty());
     }
 
     #[test]
@@ -248,7 +346,7 @@ mod tests {
         values.insert("autoremove".to_string(), VerbValue::Flag(true));
 
         let distro = set.distro("fedora").unwrap();
-        let steps = set.steps_for(distro, &values);
+        let steps = set.steps_for(distro, &values).unwrap();
         // autoremove is declared in the contract but absent from the template.
         assert_eq!(steps.len(), 2);
     }
@@ -299,6 +397,8 @@ mod tests {
                 sudo: false,
                 exit_codes: vec![],
                 command: "curl -fSL -o {dest} {url}".into(),
+                dest: None,
+                body: "curl -fSL -o {dest} {url}".into(),
             },
         );
         let mut templates = BTreeMap::new();
@@ -319,14 +419,14 @@ mod tests {
         values.insert("fetch".to_string(), VerbValue::Items(vec![item1, item2]));
 
         let distro = set.distro("fedora").unwrap();
-        let steps = set.steps_for(distro, &values);
+        let steps = set.steps_for(distro, &values).unwrap();
         assert_eq!(steps.len(), 2);
         assert_eq!(
-            steps[0].argv,
+            cmd(&steps[0]).argv,
             vec!["curl", "-fSL", "-o", "/tmp/a", "https://a"]
         );
         assert_eq!(
-            steps[1].argv,
+            cmd(&steps[1]).argv,
             vec!["curl", "-fSL", "-o", "/tmp/b", "https://b"]
         );
     }
@@ -346,6 +446,8 @@ mod tests {
                 sudo: false,
                 exit_codes: vec![],
                 command: "echo {sha256} {dest} | sha256sum -c -".into(),
+                dest: None,
+                body: "echo {sha256} {dest} | sha256sum -c -".into(),
             },
         );
         let mut templates = BTreeMap::new();
@@ -368,12 +470,191 @@ mod tests {
         );
 
         let distro = set.distro("fedora").unwrap();
-        let steps = set.steps_for(distro, &values);
+        let steps = set.steps_for(distro, &values).unwrap();
         // The entry without sha256 is skipped.
         assert_eq!(steps.len(), 1);
         assert_eq!(
-            steps[0].argv,
+            cmd(&steps[0]).argv,
             vec!["echo", "abc", "/tmp/a", "|", "sha256sum", "-c", "-"]
+        );
+    }
+
+    fn template_set() -> TemplateSet {
+        let contract = contract::parse(
+            "name = \"quadlet\"\norder = [\"socket\", \"container\"]\n\n\
+             [[distros]]\nid = \"fedora\"\nmanager = \"quadlet\"\ntemplate = \"app.unit\"\ndetect = [\"fedora\"]\n\n\
+             [verbs.socket]\nkind = \"template\"\n\n\
+             [verbs.container]\nkind = \"template\"\n",
+        )
+        .unwrap();
+
+        let mut verbs = BTreeMap::new();
+        verbs.insert(
+            "socket".to_string(),
+            Verb {
+                name: "socket".into(),
+                description: Some("Socket unit".into()),
+                dest: Some("{home}/.config/containers/systemd/{name}.socket".into()),
+                sudo: false,
+                exit_codes: vec![],
+                command: "WantedBy=sockets.target".into(),
+                body: "[Socket]\n{listen_lines}\n[Install]\nWantedBy=sockets.target".into(),
+            },
+        );
+        verbs.insert(
+            "container".to_string(),
+            Verb {
+                name: "container".into(),
+                description: None,
+                dest: Some("{home}/.config/containers/systemd/{name}.container".into()),
+                sudo: false,
+                exit_codes: vec![],
+                command: "WantedBy=default.target".into(),
+                body: "[Container]\nImage={image}\nContainerName={name}".into(),
+            },
+        );
+        let mut templates = BTreeMap::new();
+        templates.insert("app.unit".to_string(), verbs);
+
+        TemplateSet {
+            contract,
+            templates,
+        }
+    }
+
+    fn quadlet_item() -> BTreeMap<String, String> {
+        let mut item = BTreeMap::new();
+        item.insert("name".to_string(), "traefik".to_string());
+        item.insert("home".to_string(), "/home/test".to_string());
+        item.insert(
+            "image".to_string(),
+            "docker.io/traefik:v3.4@sha256:abc".to_string(),
+        );
+        item.insert(
+            "listen_lines".to_string(),
+            "ListenStream=8080\nListenDatagram=8443".to_string(),
+        );
+        item
+    }
+
+    fn template_values() -> BTreeMap<String, VerbValue> {
+        let mut values = BTreeMap::new();
+        let item = quadlet_item();
+        values.insert("socket".to_string(), VerbValue::Items(vec![item.clone()]));
+        values.insert("container".to_string(), VerbValue::Items(vec![item]));
+        values
+    }
+
+    #[test]
+    fn template_verbs_render_write_steps() {
+        let set = template_set();
+        let distro = set.distro("fedora").unwrap();
+        let steps = set.steps_for(distro, &template_values()).unwrap();
+
+        assert_eq!(steps.len(), 2);
+        let PlanStep::Write(socket) = &steps[0] else {
+            panic!("expected a write step")
+        };
+        assert_eq!(
+            socket.dest,
+            "/home/test/.config/containers/systemd/traefik.socket"
+        );
+        assert_eq!(
+            socket.content,
+            "[Socket]\nListenStream=8080\nListenDatagram=8443\n[Install]\nWantedBy=sockets.target"
+        );
+        let PlanStep::Write(container) = &steps[1] else {
+            panic!("expected a write step")
+        };
+        assert!(
+            container
+                .content
+                .contains("Image=docker.io/traefik:v3.4@sha256:abc")
+        );
+        assert!(container.content.contains("ContainerName=traefik"));
+    }
+
+    #[test]
+    fn template_verb_unknown_placeholder_errors() {
+        let set = template_set();
+        let mut values = template_values();
+        let mut item = quadlet_item();
+        item.remove("image");
+        values.insert("container".to_string(), VerbValue::Items(vec![item]));
+
+        let distro = set.distro("fedora").unwrap();
+        let err = set.steps_for(distro, &values).unwrap_err();
+        assert!(err.to_string().contains("unknown placeholder {image}"));
+    }
+
+    #[test]
+    fn template_verb_missing_dest_errors() {
+        let mut set = template_set();
+        set.templates
+            .get_mut("app.unit")
+            .unwrap()
+            .get_mut("container")
+            .unwrap()
+            .dest = None;
+
+        let distro = set.distro("fedora").unwrap();
+        let err = set.steps_for(distro, &template_values()).unwrap_err();
+        assert!(err.to_string().contains("has no @dest"));
+    }
+
+    #[test]
+    fn template_verb_empty_body_errors() {
+        let mut set = template_set();
+        let verb = set
+            .templates
+            .get_mut("app.unit")
+            .unwrap()
+            .get_mut("socket")
+            .unwrap();
+        verb.body = String::new();
+        verb.command = String::new();
+
+        let distro = set.distro("fedora").unwrap();
+        let err = set.steps_for(distro, &template_values()).unwrap_err();
+        assert!(err.to_string().contains("empty body"));
+    }
+
+    #[test]
+    fn steps_for_in_unknown_template_errors() {
+        let set = template_set();
+        let err = set.steps_for_in("nope.unit", &BTreeMap::new()).unwrap_err();
+        assert!(err.to_string().contains("unknown template file: nope.unit"));
+    }
+
+    #[test]
+    fn substitute_text_replaces_placeholders_anywhere() {
+        let mut subs = BTreeMap::new();
+        subs.insert("image".to_string(), "img@sha256:x".to_string());
+        subs.insert("name".to_string(), "traefik".to_string());
+        assert_eq!(
+            substitute_text("Image={image}\nContainerName={name}", &subs).unwrap(),
+            "Image=img@sha256:x\nContainerName=traefik"
+        );
+    }
+
+    #[test]
+    fn substitute_text_errors_on_unknown_placeholder() {
+        let err = substitute_text("Image={image}", &BTreeMap::new()).unwrap_err();
+        assert!(err.to_string().contains("unknown placeholder {image}"));
+    }
+
+    #[test]
+    fn substitute_text_errors_on_unclosed_brace() {
+        let mut subs = BTreeMap::new();
+        subs.insert("a".to_string(), "1".to_string());
+        assert!(substitute_text("{a", &subs).is_err());
+    }
+
+    #[test]
+    fn substitute_text_leaves_text_without_placeholders_untouched() {
+        assert_eq!(
+            substitute_text("[Unit]\nDescription=plain", &BTreeMap::new()).unwrap(),
+            "[Unit]\nDescription=plain"
         );
     }
 }

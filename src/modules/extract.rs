@@ -38,7 +38,7 @@ impl Module for ExtractModule {
             }
         }
 
-        let steps = templates.steps_for(distro, &values);
+        let steps = templates.steps_for(distro, &values)?;
         Ok(Plan { steps })
     }
 }
@@ -46,6 +46,10 @@ impl Module for ExtractModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cmd(step: &crate::plan::PlanStep) -> &crate::plan::Step {
+        step.as_command().expect("expected a command step")
+    }
     use crate::manifest::ExtractEntry;
 
     fn manifest_with(extracts: Vec<ExtractEntry>) -> Manifest {
@@ -78,7 +82,7 @@ mod tests {
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(
-            plan.steps[0].argv,
+            cmd(&plan.steps[0]).argv,
             vec![
                 "mkdir",
                 "-p",
@@ -101,7 +105,7 @@ mod tests {
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(
-            plan.steps[0].argv,
+            cmd(&plan.steps[0]).argv,
             vec![
                 "mkdir",
                 "-p",
@@ -121,7 +125,7 @@ mod tests {
         let module = ExtractModule;
         let manifest = manifest_with(vec![entry("/tmp/a.bin", "/tmp/out", Some("zip"))]);
         let plan = module.plan("fedora", &manifest).unwrap();
-        assert!(plan.steps[0].argv.contains(&"unzip".to_string()));
+        assert!(cmd(&plan.steps[0]).argv.contains(&"unzip".to_string()));
     }
 
     #[test]

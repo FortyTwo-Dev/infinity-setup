@@ -8,9 +8,15 @@ use crate::directive;
 pub struct Verb {
     pub name: String,
     pub description: Option<String>,
+    /// Target path template of a `template` verb (`# @dest: {home}/.../{name}.socket`).
+    pub dest: Option<String>,
     pub sudo: bool,
     pub exit_codes: Vec<i32>,
+    /// Last non-comment body line: the command of a command verb.
     pub command: String,
+    /// All non-empty body lines joined with '\n', comments included: the body
+    /// of a `template` verb.
+    pub body: String,
 }
 
 /// Parse the `# @verb` blocks of a package-manager template into a map keyed
@@ -49,28 +55,38 @@ fn new_verb(name: &str) -> Verb {
     Verb {
         name: name.to_string(),
         description: None,
+        dest: None,
         sudo: false,
         exit_codes: Vec::new(),
         command: String::new(),
+        body: String::new(),
     }
 }
 
-/// Record a non-directive line as the current verb's command.
+/// Record a non-directive line: appended to the verb's body (kept for
+/// `template` verbs), and set as the command when it is not a comment.
 fn record_command(current: &mut Option<Verb>, line: &str) {
     let trimmed = line.trim();
     let Some(verb) = current.as_mut() else {
         return;
     };
-    if trimmed.is_empty() || trimmed.starts_with('#') {
+    if trimmed.is_empty() {
         return;
     }
-    verb.command = trimmed.to_string();
+    if !verb.body.is_empty() {
+        verb.body.push('\n');
+    }
+    verb.body.push_str(trimmed);
+    if !trimmed.starts_with('#') {
+        verb.command = trimmed.to_string();
+    }
 }
 
 /// Apply a single directive field to the current verb.
 fn apply_field(verb: &mut Verb, key: &str, value: &str) {
     match key {
         "description" => verb.description = Some(value.to_string()),
+        "dest" => verb.dest = Some(value.to_string()),
         "requires" => verb.sudo = directive::requires_contains(value, "sudo"),
         "exit-codes" => verb.exit_codes = directive::parse_exit_codes(value),
         _ => {}
@@ -110,5 +126,38 @@ dnf check-update
         let update = &verbs["update"];
         assert_eq!(update.command, "dnf check-update");
         assert_eq!(update.exit_codes, vec![100]);
+    }
+
+    #[test]
+    fn template_verb_keeps_multiline_body_and_dest() {
+        let content = r#"#!/usr/bin/env bash
+# @verb: socket
+# @dest: {home}/.config/containers/systemd/{name}.socket
+# @description: Socket unit
+[Unit]
+# a comment is kept in the body
+Description=Socket
+[Socket]
+{listen_lines}
+"#;
+        let verbs = parse(content).unwrap();
+        let socket = &verbs["socket"];
+        assert_eq!(
+            socket.dest.as_deref(),
+            Some("{home}/.config/containers/systemd/{name}.socket")
+        );
+        assert_eq!(
+            socket.body,
+            "[Unit]\n# a comment is kept in the body\nDescription=Socket\n[Socket]\n{listen_lines}"
+        );
+        // The command of a template verb is its last non-comment line.
+        assert_eq!(socket.command, "{listen_lines}");
+    }
+
+    #[test]
+    fn command_verb_body_holds_single_line() {
+        let verbs = parse(sample()).unwrap();
+        assert_eq!(verbs["install"].body, "dnf install -y {packages}");
+        assert!(verbs["install"].dest.is_none());
     }
 }
