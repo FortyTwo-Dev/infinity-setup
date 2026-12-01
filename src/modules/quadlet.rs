@@ -20,6 +20,10 @@ impl QuadletModule {
 }
 
 impl Module for QuadletModule {
+    fn name(&self) -> &str {
+        "quadlet"
+    }
+
     fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
         let templates = self.templates()?;
         let _distro = templates

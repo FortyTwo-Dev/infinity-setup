@@ -20,6 +20,10 @@ impl DownloadModule {
 }
 
 impl Module for DownloadModule {
+    fn name(&self) -> &str {
+        "download"
+    }
+
     fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
         let templates = self.templates()?;
         let distro = templates

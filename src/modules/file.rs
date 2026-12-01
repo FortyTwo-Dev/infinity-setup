@@ -20,6 +20,10 @@ impl FileModule {
 }
 
 impl Module for FileModule {
+    fn name(&self) -> &str {
+        "file"
+    }
+
     fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
         let templates = self.templates()?;
         let distro = templates

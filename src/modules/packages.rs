@@ -19,6 +19,10 @@ impl PackagesModule {
 }
 
 impl Module for PackagesModule {
+    fn name(&self) -> &str {
+        "packages"
+    }
+
     fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
         let templates = self.templates()?;
         let distro = templates

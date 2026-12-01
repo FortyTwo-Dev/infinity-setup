@@ -20,6 +20,10 @@ impl ExtractModule {
 }
 
 impl Module for ExtractModule {
+    fn name(&self) -> &str {
+        "extract"
+    }
+
     fn plan(&self, distro_id: &str, manifest: &Manifest) -> Result<Plan> {
         let templates = self.templates()?;
         let distro = templates
