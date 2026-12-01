@@ -177,7 +177,10 @@ mod tests {
             cmd(&plan.steps[0]).argv,
             vec!["cp", "-r", "/tmp/a", "/tmp/b"]
         );
-        assert_eq!(cmd(&plan.steps[1]).argv, vec!["chmod", "755", "/tmp/b"]);
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["chmod", "--", "755", "/tmp/b"]
+        );
     }
 
     #[test]
@@ -197,7 +200,7 @@ mod tests {
         assert_eq!(plan.steps.len(), 2);
         assert_eq!(
             cmd(&plan.steps[1]).argv,
-            vec!["chown", "root:root", "/tmp/b"]
+            vec!["chown", "-h", "--", "root:root", "/tmp/b"]
         );
         assert!(cmd(&plan.steps[1]).sudo);
     }
@@ -227,8 +230,14 @@ mod tests {
             cmd(&plan.steps[1]).argv,
             vec!["cp", "-r", "/tmp/a", "/tmp/b"]
         );
-        assert_eq!(cmd(&plan.steps[2]).argv, vec!["chmod", "644", "/tmp/b"]);
-        assert_eq!(cmd(&plan.steps[3]).argv, vec!["chown", "root", "/tmp/b"]);
+        assert_eq!(
+            cmd(&plan.steps[2]).argv,
+            vec!["chmod", "--", "644", "/tmp/b"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[3]).argv,
+            vec!["chown", "-h", "--", "root", "/tmp/b"]
+        );
     }
 
     #[test]
@@ -262,7 +271,7 @@ mode = "755"
         );
         assert_eq!(
             cmd(&plan.steps[1]).argv,
-            vec!["chmod", "755", "/tmp/dl/app-copy.bin"]
+            vec!["chmod", "--", "755", "/tmp/dl/app-copy.bin"]
         );
     }
 
@@ -356,11 +365,11 @@ owner = "root"
         assert_eq!(write(&plan.steps[0]).content, "key=value");
         assert_eq!(
             cmd(&plan.steps[1]).argv,
-            vec!["chmod", "600", "/etc/myapp/app.conf"]
+            vec!["chmod", "--", "600", "/etc/myapp/app.conf"]
         );
         assert_eq!(
             cmd(&plan.steps[2]).argv,
-            vec!["chown", "root", "/etc/myapp/app.conf"]
+            vec!["chown", "-h", "--", "root", "/etc/myapp/app.conf"]
         );
         assert!(cmd(&plan.steps[2]).sudo);
     }
