@@ -75,6 +75,10 @@ cleanup() {
       "/home/$TARGET") sudo rm -rf "$TARGET_HOME" ;;
     esac
   fi
+  # The target units live in root-owned system paths, not in the home.
+  sudo rm -f "/etc/systemd/user/$APP.socket"
+  sudo rm -f "/etc/containers/systemd/users/$TARGET_UID/$APP.container"
+  sudo rmdir "/etc/containers/systemd/users/$TARGET_UID" >/dev/null 2>&1
   rm -f "$TEMPLATE_PATH"
   rm -rf "$WORK"
   return 0
@@ -97,7 +101,6 @@ if ! command -v podman >/dev/null 2>&1; then
   fi
 fi
 
-echo "--- root phase: create the target account ---"
 cat > "$USERS_MANIFEST" <<EOF
 [[users.user-system]]
 name = "$TARGET"
@@ -120,30 +123,14 @@ name = "$TARGET"
 name = "$TARGET"
 EOF
 
-sudo "$BIN" apply "$USERS_MANIFEST"
-
-# The account exists with the pinned uid and the expected home, owns it, has
-# subordinate ranges and lingering.
-getent passwd "$TARGET" >/dev/null || fail "account $TARGET does not exist"
-actual_home="$(getent passwd "$TARGET" | cut -d: -f6)"
-[[ "$actual_home" == "$TARGET_HOME" ]] ||
-  fail "home is $actual_home, expected $TARGET_HOME"
-[[ "$(id -u "$TARGET")" == "$TARGET_UID" ]] ||
-  fail "uid is $(id -u "$TARGET"), expected $TARGET_UID"
-[[ "$(stat -c %U "$TARGET_HOME")" == "$TARGET" ]] ||
-  fail "$TARGET_HOME is owned by $(stat -c %U "$TARGET_HOME"), expected $TARGET"
-grep -q "^${TARGET}:" /etc/subuid || fail "no subordinate UID range for $TARGET"
-grep -q "^${TARGET}:" /etc/subgid || fail "no subordinate GID range for $TARGET"
-[[ "$(loginctl show-user "$TARGET" -p Linger)" == "Linger=yes" ]] ||
-  fail "lingering is not enabled for $TARGET"
-
-echo "--- feature config: target_user = $TARGET ---"
+# The machine default names another account on purpose: the apps manifest's
+# own target_user must win, which the per-uid container path below proves.
 cat > "$CONF" <<EOF
-target_user = "$TARGET"
+target_user = "root"
 EOF
 
 # The user-side quadlet template: one socket unit and one container unit, both
-# rendered under the target's home by the quadlet module.
+# written under root-owned system paths read by the target's rootless manager.
 cat > "$TEMPLATE_PATH" <<'EOF'
 # @verb: socket
 # @dest: @{systemd_dir}/@{name}.socket
@@ -170,6 +157,8 @@ Restart=always
 EOF
 
 cat > "$APPS_MANIFEST" <<EOF
+target_user = "$TARGET"
+
 [[quadlet]]
 name = "$APP"
 template = "$TEMPLATE"
@@ -181,24 +170,41 @@ reload = true
 start = ["$APP.socket"]
 EOF
 
-# check and plan must work without root.
+# One command, two manifests, processed in order: the first creates the
+# account, the second targets it.
+echo "--- apply bootstrap and apps in one run (root) ---"
+sudo "$BIN" --config "$CONF" apply "$USERS_MANIFEST" "$APPS_MANIFEST"
+
+# The account exists with the pinned uid and the expected home, owns it, has
+# subordinate ranges and lingering.
+getent passwd "$TARGET" >/dev/null || fail "account $TARGET does not exist"
+actual_home="$(getent passwd "$TARGET" | cut -d: -f6)"
+[[ "$actual_home" == "$TARGET_HOME" ]] ||
+  fail "home is $actual_home, expected $TARGET_HOME"
+[[ "$(id -u "$TARGET")" == "$TARGET_UID" ]] ||
+  fail "uid is $(id -u "$TARGET"), expected $TARGET_UID"
+[[ "$(stat -c %U "$TARGET_HOME")" == "$TARGET" ]] ||
+  fail "$TARGET_HOME is owned by $(stat -c %U "$TARGET_HOME"), expected $TARGET"
+grep -q "^${TARGET}:" /etc/subuid || fail "no subordinate UID range for $TARGET"
+grep -q "^${TARGET}:" /etc/subgid || fail "no subordinate GID range for $TARGET"
+[[ "$(loginctl show-user "$TARGET" -p Linger)" == "Linger=yes" ]] ||
+  fail "lingering is not enabled for $TARGET"
+
+# check and plan must work without root, once the account exists.
 echo "--- check (unprivileged) ---"
 "$BIN" --config "$CONF" check "$APPS_MANIFEST"
 echo "--- plan (unprivileged) ---"
 "$BIN" --config "$CONF" plan "$APPS_MANIFEST"
 
-echo "--- apply as root ---"
-sudo "$BIN" --config "$CONF" apply "$APPS_MANIFEST"
-
-SOCK="$TARGET_HOME/.config/systemd/user/$APP.socket"
-CONT="$TARGET_HOME/.config/containers/systemd/$APP.container"
+SOCK="/etc/systemd/user/$APP.socket"
+CONT="/etc/containers/systemd/users/$TARGET_UID/$APP.container"
 
 sudo test -f "$SOCK" || fail "$SOCK was not written"
 sudo test -f "$CONT" || fail "$CONT was not written"
-[[ "$(sudo stat -c %U "$SOCK")" == "$TARGET" ]] ||
-  fail "$SOCK is owned by $(sudo stat -c %U "$SOCK"), expected $TARGET"
-[[ "$(sudo stat -c %U "$CONT")" == "$TARGET" ]] ||
-  fail "$CONT is owned by $(sudo stat -c %U "$CONT"), expected $TARGET"
+[[ "$(sudo stat -c %U "$SOCK")" == "root" ]] ||
+  fail "$SOCK is owned by $(sudo stat -c %U "$SOCK"), expected root"
+[[ "$(sudo stat -c %U "$CONT")" == "root" ]] ||
+  fail "$CONT is owned by $(sudo stat -c %U "$CONT"), expected root"
 
 state="$(sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$TARGET_UID" \
   systemctl --user is-active "$APP.socket")"
