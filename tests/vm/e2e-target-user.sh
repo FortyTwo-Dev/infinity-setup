@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # e2e-target-user.sh — end-to-end test of the `target_user` feature, executed
 # INSIDE the VM (not on the host). Creates a dedicated system account with a
-# pinned uid, its home, subordinate IDs and lingering; then applies a quadlet
-# + systemd manifest with `target_user = "<TARGET>"` and asserts that the
-# units land in the target's home, owned by it, that the socket is active in
-# the target's user manager and that it listens on 18081. A negative case runs
-# the same apply without root and expects a `target_user`/`root` error.
+# pinned uid, its home, subordinate IDs and lingering, then applies a bootstrap
+# manifest and an apps manifest in one command. The apps manifest names
+# `target_user = "<TARGET>"`; its quadlet unit lands in the root-owned per-uid
+# path and its socket in /etc/systemd/user, and the socket is active in the
+# target's manager and listens on 18081. A negative case runs the apps apply
+# without root, with a config that names no target, and expects a
+# `target_user`/`root` error.
 #
 # Must run as the cloud user (the negative case depends on being unprivileged);
 # privilege is taken only through passwordless sudo.
@@ -206,6 +208,24 @@ sudo test -f "$CONT" || fail "$CONT was not written"
 [[ "$(sudo stat -c %U "$CONT")" == "root" ]] ||
   fail "$CONT is owned by $(sudo stat -c %U "$CONT"), expected root"
 
+# The parent directories are root-owned and not group/world-writable: that is
+# what stops the account from replacing a unit with a symlink.
+for dir in /etc/systemd/user "/etc/containers/systemd/users/$TARGET_UID"; do
+  [[ "$(sudo stat -c %U "$dir")" == "root" ]] ||
+    fail "$dir is owned by $(sudo stat -c %U "$dir"), expected root"
+  perms="$(sudo stat -c %a "$dir")"
+  case "${perms: -1}" in
+    2 | 3 | 6 | 7) fail "$dir is group/world-writable ($perms)" ;;
+  esac
+done
+
+# The per-uid quadlet file is the source of the generated service: this is the
+# claim the written paths alone do not prove.
+source_path="$(sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$TARGET_UID" \
+  systemctl --user show -p SourcePath "$APP.service" | cut -d= -f2-)"
+[[ "$source_path" == "$CONT" ]] ||
+  fail "$APP.service SourcePath is '$source_path', expected $CONT"
+
 state="$(sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$TARGET_UID" \
   systemctl --user is-active "$APP.socket")"
 [[ "$state" == "active" ]] ||
@@ -214,11 +234,13 @@ state="$(sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$TARGET_UID
 ss -ltnH | awk '{print $4}' | grep -qE ":${PORT}$" ||
   fail "nothing listens on $PORT in $TARGET's manager"
 
-# Negative: the same apply without root must refuse before doing anything,
-# naming both `target_user` and root.
+# Negative: a config without target_user must still refuse on the manifest's
+# own target, before doing anything, naming both `target_user` and root.
 echo "--- negative: apply without root ---"
+NO_TARGET_CONF="$WORK/no-target.toml"
+: > "$NO_TARGET_CONF"
 set +e
-out="$("$BIN" --config "$CONF" apply "$APPS_MANIFEST" 2>&1)"
+out="$("$BIN" --config "$NO_TARGET_CONF" apply "$APPS_MANIFEST" 2>&1)"
 rc=$?
 set -e
 [[ "$rc" -ne 0 ]] || fail "unprivileged apply with target_user succeeded"
