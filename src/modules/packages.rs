@@ -1,8 +1,8 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 
 use crate::config::Config;
-use crate::manifest::Manifest;
-use crate::plan::Plan;
+use crate::manifest::{Manifest, PackagesSpec, RepoKind};
+use crate::plan::{Plan, PlanStep, Step};
 use crate::template::TemplateSet;
 
 use super::Module;
@@ -27,11 +27,76 @@ impl Module for PackagesModule {
             .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
 
         let spec = manifest.packages_for(distro_id);
+        let mut steps = repo_steps(distro_id, &spec)?;
         let values = spec.verb_values();
-        let steps = templates.steps_for(distro, &values)?;
+        steps.extend(templates.steps_for(distro, &values)?);
 
         Ok(Plan { steps })
     }
+}
+
+/// Enable the declared repositories before any package verb. The distro decides
+/// which kinds exist; a kind the distro cannot provide is a plan error, not a
+/// silently skipped repository.
+fn repo_steps(distro_id: &str, spec: &PackagesSpec) -> Result<Vec<PlanStep>> {
+    let mut steps = Vec::new();
+    for repo in &spec.repos {
+        match (repo.kind, distro_id) {
+            (RepoKind::Epel, "fedora" | "rocky") => steps.push(command_step(
+                "Enable the EPEL repository",
+                vec!["dnf", "install", "-y", "epel-release"],
+            )),
+            (RepoKind::Crb, "rocky") => {
+                steps.push(command_step(
+                    "Install dnf-plugins-core for the CRB repository",
+                    vec!["dnf", "install", "-y", "dnf-plugins-core"],
+                ));
+                steps.push(command_step(
+                    "Enable the CRB repository",
+                    vec!["dnf", "config-manager", "--set-enabled", "crb"],
+                ));
+            }
+            (RepoKind::Copr, "fedora" | "rocky") => {
+                let id = repo.id.as_deref().expect("a COPR id is validated");
+                steps.push(command_step(
+                    "Install dnf-plugins-core for the COPR repository",
+                    vec!["dnf", "install", "-y", "dnf-plugins-core"],
+                ));
+                steps.push(command_step(
+                    format!("Enable the COPR repository {id}"),
+                    vec!["dnf", "copr", "enable", "-y", id],
+                ));
+            }
+            (RepoKind::Ppa, "debian" | "ubuntu") => {
+                let id = repo.id.as_deref().expect("a PPA id is validated");
+                steps.push(command_step(
+                    "Install software-properties-common for the PPA",
+                    vec!["apt-get", "install", "-y", "software-properties-common"],
+                ));
+                steps.push(command_step(
+                    format!("Add the PPA {id}"),
+                    vec!["add-apt-repository", "-y", id],
+                ));
+            }
+            (kind, distro) => bail!("repository {kind:?} is not supported on {distro}"),
+        }
+    }
+    Ok(steps)
+}
+
+fn command_step(description: impl Into<String>, argv: Vec<&str>) -> PlanStep {
+    let argv = argv.into_iter().map(str::to_string).collect::<Vec<_>>();
+    let command = argv.join(" ");
+    PlanStep::Command(Step {
+        description: description.into(),
+        command,
+        argv,
+        shell: false,
+        creates: None,
+        unless: None,
+        sudo: true,
+        allowed_exit_codes: Vec::new(),
+    })
 }
 
 #[cfg(test)]
@@ -41,7 +106,7 @@ mod tests {
     fn cmd(step: &crate::plan::PlanStep) -> &crate::plan::Step {
         step.as_command().expect("expected a command step")
     }
-    use crate::manifest::PackagesSpec;
+    use crate::manifest::{PackagesSpec, RepoEntry, RepoKind};
 
     fn spec(update: bool, install: &[&str]) -> PackagesSpec {
         PackagesSpec {
@@ -50,6 +115,7 @@ mod tests {
             install: install.iter().map(|s| (*s).to_string()).collect(),
             remove: vec![],
             autoremove: false,
+            repos: vec![],
         }
     }
 
@@ -96,6 +162,68 @@ mod tests {
         assert!(cmd(&plan.steps[1]).sudo);
     }
 
+    fn entry(kind: RepoKind, id: Option<&str>) -> RepoEntry {
+        RepoEntry {
+            kind,
+            id: id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn rocky_enables_epel_and_crb_before_install() {
+        let mut spec = spec(false, &["htop"]);
+        spec.repos = vec![entry(RepoKind::Epel, None), entry(RepoKind::Crb, None)];
+        let plan = PackagesModule
+            .plan("rocky", &manifest_with(spec), &Config::default())
+            .unwrap();
+        let argv = plan
+            .steps
+            .iter()
+            .map(|step| cmd(step).argv.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            argv,
+            vec![
+                vec!["dnf", "install", "-y", "epel-release"],
+                vec!["dnf", "install", "-y", "dnf-plugins-core"],
+                vec!["dnf", "config-manager", "--set-enabled", "crb"],
+                vec!["dnf", "install", "-y", "htop"],
+            ]
+        );
+        assert!(plan.steps.iter().all(|step| cmd(step).sudo));
+    }
+
+    #[test]
+    fn debian_adds_a_ppa_before_install() {
+        let mut spec = spec(false, &["git"]);
+        spec.repos = vec![entry(RepoKind::Ppa, Some("ppa:user/archive"))];
+        let plan = PackagesModule
+            .plan("ubuntu", &manifest_with(spec), &Config::default())
+            .unwrap();
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["apt-get", "install", "-y", "software-properties-common"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["add-apt-repository", "-y", "ppa:user/archive"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[2]).argv,
+            vec!["apt-get", "install", "-y", "git"]
+        );
+    }
+
+    #[test]
+    fn a_repository_the_distro_cannot_provide_is_an_error() {
+        let mut spec = spec(false, &[]);
+        spec.repos = vec![entry(RepoKind::Ppa, Some("ppa:user/archive"))];
+        let error = PackagesModule
+            .plan("arch", &manifest_with(spec), &Config::default())
+            .unwrap_err();
+        assert!(error.to_string().contains("not supported on arch"));
+    }
+
     #[test]
     fn pacman_plan_skips_autoremove() {
         let module = PackagesModule;
@@ -108,6 +236,7 @@ mod tests {
                 install: vec![],
                 remove: vec![],
                 autoremove: true,
+                repos: vec![],
             },
             per_distro: Default::default(),
             variables: Default::default(),
