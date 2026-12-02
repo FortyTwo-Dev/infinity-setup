@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use crate::config::Config;
-use crate::manifest::{Manifest, ResticEntry};
+use crate::manifest::{Manifest, ResticEntry, ResticState};
 use crate::plan::{Plan, PlanStep, Step, WriteStep};
 
 use super::Module;
@@ -18,6 +18,10 @@ impl Module for ResticModule {
     fn plan(&self, _distro_id: &str, manifest: &Manifest, _config: &Config) -> Result<Plan> {
         let mut steps = Vec::new();
         for entry in &manifest.restic {
+            if entry.state == ResticState::Absent {
+                steps.extend(remove_steps(entry));
+                continue;
+            }
             steps.push(init_step(entry));
             steps.push(command(
                 format!("Back up with restic repository {}", entry.name),
@@ -89,14 +93,20 @@ fn forget_argv(entry: &ResticEntry) -> Option<Vec<String>> {
 fn timer_steps(entry: &ResticEntry, schedule: &str) -> Vec<PlanStep> {
     let service = format!("/etc/systemd/system/restic-{}.service", entry.name);
     let timer = format!("/etc/systemd/system/restic-{}.timer", entry.name);
-    let exec = backup_argv(entry)
-        .iter()
-        .map(|arg| systemd_quote(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut post = String::new();
+    if let Some(forget) = forget_argv(entry) {
+        post.push_str(&format!("ExecStartPost={}\n", quote_argv(&forget)));
+    }
+    if entry.check {
+        post.push_str(&format!(
+            "ExecStartPost={}\n",
+            quote_argv(&restic_argv(entry, &["check"]))
+        ));
+    }
     let service_content = format!(
-        "[Unit]\nDescription=restic backup {name}\n[Service]\nType=oneshot\nExecStart={exec}\n",
-        name = entry.name
+        "[Unit]\nDescription=restic backup {name}\n[Service]\nType=oneshot\nEnvironment=HOME=/root\nExecStart={exec}\n{post}",
+        name = entry.name,
+        exec = quote_argv(&backup_argv(entry))
     );
     let timer_content = format!(
         "[Unit]\nDescription=restic backup {name} timer\n[Timer]\nOnCalendar={schedule}\nPersistent=true\n[Install]\nWantedBy=timers.target\n",
@@ -167,8 +177,59 @@ fn systemd_quote(arg: &str) -> String {
     }
 }
 
+fn quote_argv(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| systemd_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// An absent entry stops the timer and removes its units; the repository data
+/// is deliberately left untouched.
+fn remove_steps(entry: &ResticEntry) -> Vec<PlanStep> {
+    let service = format!("/etc/systemd/system/restic-{}.service", entry.name);
+    let timer = format!("/etc/systemd/system/restic-{}.timer", entry.name);
+    vec![
+        command_with_codes(
+            format!("Disable the restic timer {}", entry.name),
+            vec!["systemctl", "disable", "--now", timer.as_str()],
+            vec![1, 5],
+        ),
+        command(
+            format!("Remove the restic timer units for {}", entry.name),
+            vec![
+                "rm".to_string(),
+                "-f".to_string(),
+                "--".to_string(),
+                service,
+                timer,
+            ],
+            false,
+        ),
+        command(
+            "Reload the system manager after removing the restic timer".to_string(),
+            vec!["systemctl".to_string(), "daemon-reload".to_string()],
+            false,
+        ),
+    ]
+}
+
 fn command(description: String, argv: Vec<String>, sudo: bool) -> PlanStep {
     command_unless_with(description, argv, sudo, None)
+}
+
+fn command_with_codes(
+    description: String,
+    argv: Vec<&str>,
+    allowed_exit_codes: Vec<i32>,
+) -> PlanStep {
+    let argv = argv.into_iter().map(str::to_string).collect::<Vec<_>>();
+    let mut step = match command(description, argv, false) {
+        PlanStep::Command(step) => step,
+        other => return other,
+    };
+    step.allowed_exit_codes = allowed_exit_codes;
+    PlanStep::Command(step)
 }
 
 fn command_unless(description: String, argv: Vec<String>, guard: Vec<String>) -> PlanStep {
@@ -306,6 +367,13 @@ schedule = "daily"
                 .contains("ExecStart=restic -r /srv/restic/atna")
         );
         assert!(service.content.contains("/etc/atna"));
+        assert!(
+            service
+                .content
+                .contains("ExecStartPost=restic -r /srv/restic/atna")
+        );
+        assert!(service.content.contains("forget --prune"));
+        assert!(service.content.contains("check"));
         let timer = plan.steps[5].as_write().expect("timer write");
         assert!(timer.content.contains("OnCalendar=daily"));
         assert!(timer.content.contains("WantedBy=timers.target"));
@@ -314,6 +382,33 @@ schedule = "daily"
             enable.argv,
             vec!["systemctl", "enable", "--now", "restic-atna.timer"]
         );
+    }
+
+    #[test]
+    fn an_absent_entry_removes_the_units() {
+        let plan = plan("[[restic]]\nname = \"atna\"\nstate = \"absent\"\n");
+        assert_eq!(plan.steps.len(), 3);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec![
+                "systemctl",
+                "disable",
+                "--now",
+                "/etc/systemd/system/restic-atna.timer"
+            ]
+        );
+        assert_eq!(cmd(&plan.steps[0]).allowed_exit_codes, vec![1, 5]);
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec![
+                "rm",
+                "-f",
+                "--",
+                "/etc/systemd/system/restic-atna.service",
+                "/etc/systemd/system/restic-atna.timer"
+            ]
+        );
+        assert_eq!(cmd(&plan.steps[2]).argv, vec!["systemctl", "daemon-reload"]);
     }
 
     #[test]
