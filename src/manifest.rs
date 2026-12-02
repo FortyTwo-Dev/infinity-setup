@@ -175,6 +175,8 @@ pub struct PodmanLogin {
     pub username: String,
     /// File read by the engine and piped with `--password-stdin`.
     pub password_file: String,
+    /// Optional CA bundle installed in the registry's certs.d directory.
+    pub ca_cert: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -840,6 +842,7 @@ struct RawPodmanLogin {
     registry: String,
     username: String,
     password_file: String,
+    cacert: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1642,10 +1645,29 @@ fn parse_podman(stencil: &Manifest, raw: &RawPodman) -> Result<PodmanSpec> {
         if password_file.trim().is_empty() {
             bail!("podman login for `{registry}`: `password_file` must not be empty");
         }
+        if registry.contains('/')
+            || registry.contains('\\')
+            || registry
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            bail!("podman login for `{registry}`: invalid registry (no path or whitespace)");
+        }
+        let ca_cert = login
+            .cacert
+            .as_ref()
+            .map(|ca| stencil.resolve(ca))
+            .transpose()?;
+        if let Some(ca) = &ca_cert
+            && (ca.trim().is_empty() || !Path::new(ca).is_absolute())
+        {
+            bail!("podman login for `{registry}`: `cacert` must be an absolute path");
+        }
         logins.push(PodmanLogin {
             registry,
             username,
             password_file,
+            ca_cert,
         });
     }
 
@@ -3687,6 +3709,7 @@ image = "docker.io/library/alpine@sha256:{digest}"
                 registry: "registry.atnasuite.internal:9443".to_string(),
                 username: "atna".to_string(),
                 password_file: "/root/registry.pass".to_string(),
+                ca_cert: None,
             }
         );
         assert_eq!(
@@ -3734,6 +3757,34 @@ image = "docker.io/library/alpine@sha256:{digest}"
             "[[podman.pull]]\nimage = \"docker.io/library/alpine@sha256:zz\"\n",
             "[[podman.pull]]\nimage = \"docker.io/library/alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\nbogus = 1\n",
             "[podman]\nbogus = 1\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn podman_login_ca_is_validated() {
+        let manifest = crate::manifest::parse(
+            r#"
+[[podman.login]]
+registry = "registry.example:9443"
+username = "atna"
+password_file = "/root/registry.pass"
+cacert = "/etc/atna/ca.crt"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.podman.logins[0].ca_cert.as_deref(),
+            Some("/etc/atna/ca.crt")
+        );
+        for content in [
+            "[[podman.login]]\nregistry = \"registry.example\"\nusername = \"u\"\npassword_file = \"/p\"\ncacert = \"relative.crt\"\n",
+            "[[podman.login]]\nregistry = \"registry.example\"\nusername = \"u\"\npassword_file = \"/p\"\ncacert = \"\"\n",
+            "[[podman.login]]\nregistry = \"registry/example\"\nusername = \"u\"\npassword_file = \"/p\"\n",
         ] {
             assert!(
                 crate::manifest::parse(content).is_err(),

@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::config::Config;
 use crate::manifest::{
@@ -37,7 +37,7 @@ impl Module for PodmanModule {
             steps.push(secret_step(secret, &privilege));
         }
         for login in &manifest.podman.logins {
-            steps.push(login_step(login, &privilege));
+            steps.extend(login_steps(login, &privilege, target.as_ref(), user_mode)?);
         }
         for build in &manifest.podman.builds {
             steps.extend(build_steps(build, &privilege));
@@ -86,6 +86,28 @@ impl Privilege {
 
     fn command(&self, description: String, args: &[&str], unless: Option<Vec<String>>) -> PlanStep {
         let argv = self.podman(args);
+        PlanStep::Command(Step {
+            description,
+            command: argv.join(" "),
+            argv,
+            shell: false,
+            creates: None,
+            unless,
+            sudo: self.sudo,
+            allowed_exit_codes: Vec::new(),
+        })
+    }
+
+    /// A host command (not podman) in the same session and with the same
+    /// privilege: `install` for the certs.d files.
+    fn host_command(
+        &self,
+        description: String,
+        args: Vec<String>,
+        unless: Option<Vec<String>>,
+    ) -> PlanStep {
+        let mut argv = self.prefix.clone();
+        argv.extend(args);
         PlanStep::Command(Step {
             description,
             command: argv.join(" "),
@@ -154,9 +176,52 @@ fn secret_step(secret: &PodmanSecret, privilege: &Privilege) -> PlanStep {
     )
 }
 
-fn login_step(login: &PodmanLogin, privilege: &Privilege) -> PlanStep {
+/// Install the CA in the consumer's certs.d when one is provided, then log in.
+/// The target's `~/.config/containers` is made writable by the target so podman
+/// can write its auth file; the CA itself is readable by the target.
+fn login_steps(
+    login: &PodmanLogin,
+    privilege: &Privilege,
+    target: Option<&TargetUser>,
+    user_mode: bool,
+) -> Result<Vec<PlanStep>> {
+    let mut steps = Vec::new();
+    if let Some(ca) = &login.ca_cert {
+        let containers = match target {
+            Some(target) => Path::new(&target.home).join(".config/containers"),
+            None if user_mode => {
+                let home = std::env::var("HOME").context("HOME is not set")?;
+                Path::new(&home).join(".config/containers")
+            }
+            None => PathBuf::from("/etc/containers"),
+        };
+        let certs_dir = containers.join("certs.d").join(&login.registry);
+        steps.push(privilege.host_command(
+            format!("Create the registry CA directory {}", certs_dir.display()),
+            vec![
+                "install".to_string(),
+                "-d".to_string(),
+                "-m".to_string(),
+                "0755".to_string(),
+                certs_dir.display().to_string(),
+            ],
+            None,
+        ));
+        steps.push(privilege.host_command(
+            format!("Install the CA for {}", login.registry),
+            vec![
+                "install".to_string(),
+                "-m".to_string(),
+                "0644".to_string(),
+                ca.clone(),
+                certs_dir.join("ca.crt").display().to_string(),
+            ],
+            None,
+        ));
+    }
+
     let guard = privilege.podman(&["login", "--get-login", &login.registry]);
-    privilege.stdin(
+    steps.push(privilege.stdin(
         format!("Log in to {} as {}", login.registry, login.username),
         &[
             "login",
@@ -167,7 +232,8 @@ fn login_step(login: &PodmanLogin, privilege: &Privilege) -> PlanStep {
         ],
         PathBuf::from(&login.password_file),
         Some(guard),
-    )
+    ));
+    Ok(steps)
 }
 
 fn build_steps(build: &PodmanBuild, privilege: &Privilege) -> Vec<PlanStep> {
@@ -376,6 +442,7 @@ mod tests {
                     registry: "registry.example:9443".into(),
                     username: "atna".into(),
                     password_file: "/root/registry.pass".into(),
+                    ca_cert: None,
                 }],
                 ..Default::default()
             },
@@ -397,6 +464,93 @@ mod tests {
             step.unless.as_deref().unwrap(),
             ["podman", "login", "--get-login", "registry.example:9443"]
         );
+    }
+
+    #[test]
+    fn a_login_installs_its_ca_in_the_user_certs_dir() {
+        let plan = plan(
+            PodmanSpec {
+                logins: vec![PodmanLogin {
+                    registry: "registry.example:9443".into(),
+                    username: "atna".into(),
+                    password_file: "/root/registry.pass".into(),
+                    ca_cert: Some("/etc/atna/ca.crt".into()),
+                }],
+                ..Default::default()
+            },
+            &Config::default(),
+        );
+        assert_eq!(plan.steps.len(), 3);
+        let dir = plan.steps[0].as_command().unwrap();
+        assert!(dir.argv.contains(&"install".to_string()));
+        assert!(
+            dir.argv
+                .iter()
+                .any(|arg| arg.ends_with("/.config/containers/certs.d/registry.example:9443"))
+        );
+        let ca = plan.steps[1].as_command().unwrap();
+        assert!(ca.argv.iter().any(|arg| arg == "/etc/atna/ca.crt"));
+        assert!(
+            ca.argv.iter().any(
+                |arg| arg.ends_with("/.config/containers/certs.d/registry.example:9443/ca.crt")
+            )
+        );
+        assert!(plan.steps[2].as_stdin().is_some());
+    }
+
+    #[test]
+    fn a_target_login_installs_the_ca_under_the_target_home() {
+        let plan = plan(
+            PodmanSpec {
+                logins: vec![PodmanLogin {
+                    registry: "registry.example:9443".into(),
+                    username: "atna".into(),
+                    password_file: "/root/registry.pass".into(),
+                    ca_cert: Some("/etc/atna/ca.crt".into()),
+                }],
+                ..Default::default()
+            },
+            &target_config(appmgr()),
+        );
+        assert_eq!(plan.steps.len(), 3);
+        let dir = plan.steps[0].as_command().unwrap();
+        assert_eq!(&dir.argv[..5], ["runuser", "-u", "appmgr", "--", "env"]);
+        assert!(dir.argv.iter().any(|arg| {
+            arg.ends_with("/home/appmgr/.config/containers/certs.d/registry.example:9443")
+        }));
+        let ca = plan.steps[1].as_command().unwrap();
+        assert!(ca.argv.iter().any(|arg| {
+            arg.ends_with("/home/appmgr/.config/containers/certs.d/registry.example:9443/ca.crt")
+        }));
+        assert!(!ca.sudo);
+    }
+
+    #[test]
+    fn a_rootful_login_installs_the_ca_in_etc() {
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        let plan = plan(
+            PodmanSpec {
+                logins: vec![PodmanLogin {
+                    registry: "registry.example:9443".into(),
+                    username: "atna".into(),
+                    password_file: "/root/registry.pass".into(),
+                    ca_cert: Some("/etc/atna/ca.crt".into()),
+                }],
+                ..Default::default()
+            },
+            &config,
+        );
+        assert_eq!(plan.steps.len(), 3);
+        let dir = plan.steps[0].as_command().unwrap();
+        assert!(
+            dir.argv
+                .iter()
+                .any(|arg| arg == "/etc/containers/certs.d/registry.example:9443")
+        );
+        assert!(dir.sudo);
     }
 
     #[test]
@@ -502,6 +656,7 @@ mod tests {
                     registry: "registry.example:9443".into(),
                     username: "atna".into(),
                     password_file: "/root/registry.pass".into(),
+                    ca_cert: None,
                 }],
                 ..Default::default()
             },
