@@ -1,5 +1,5 @@
 name = "firewalld"
-order = ["remove-port", "remove-service", "forward", "add-port", "add-service", "add-rich-rule", "reload", "query-port", "query-service"]
+order = ["remove-port", "remove-port-zone", "remove-service", "remove-service-zone", "remove-masquerade", "forward", "forward-zone", "add-port", "add-port-zone", "add-service", "add-service-zone", "masquerade", "add-rich-rule", "reload", "query-port", "query-port-zone", "query-service", "query-service-zone"]
 
 [[distros]]
 id = "fedora"
@@ -56,4 +56,31 @@ kind = "flag"
 kind = "list"
 
 [verbs.query-service]
+kind = "list"
+
+[verbs.remove-port-zone]
+kind = "list"
+
+[verbs.remove-service-zone]
+kind = "list"
+
+[verbs.remove-masquerade]
+kind = "list"
+
+[verbs.forward-zone]
+kind = "list"
+
+[verbs.add-port-zone]
+kind = "list"
+
+[verbs.add-service-zone]
+kind = "list"
+
+[verbs.masquerade]
+kind = "list"
+
+[verbs.query-port-zone]
+kind = "list"
+
+[verbs.query-service-zone]
 kind = "list"

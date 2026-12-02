@@ -331,6 +331,85 @@ to_port = 8080
     }
 
     #[test]
+    fn zone_scoped_rules_render_their_zone() {
+        let module = FirewalldModule;
+        let manifest = manifest_with(
+            r#"
+[firewalld]
+reload = true
+
+[[firewalld.add-port-zone]]
+zone = "internal"
+value = "9090/tcp"
+
+[[firewalld.forward-zone]]
+zone = "public"
+port = 443
+proto = "tcp"
+to_port = 8443
+
+[[firewalld.masquerade]]
+zone = "external"
+
+[[firewalld.query-port-zone]]
+zone = "internal"
+value = "9090/tcp"
+"#,
+        );
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        let argv: Vec<Vec<&str>> = plan
+            .steps
+            .iter()
+            .map(|step| {
+                cmd(step)
+                    .argv
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            argv,
+            vec![
+                vec![
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=public",
+                    "--add-forward-port=port=443:proto=tcp:toport=8443"
+                ],
+                vec![
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=internal",
+                    "--add-port=9090/tcp"
+                ],
+                vec![
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=external",
+                    "--add-masquerade"
+                ],
+                vec!["firewall-cmd", "--reload"],
+                vec!["firewall-cmd", "--zone=internal", "--query-port=9090/tcp"],
+            ]
+        );
+        assert_eq!(cmd(&plan.steps[4]).allowed_exit_codes, vec![1]);
+        assert!(plan.steps.iter().all(|step| cmd(step).sudo));
+    }
+
+    #[test]
+    fn an_empty_zone_item_fails_at_parse() {
+        assert!(
+            crate::manifest::parse(
+                "[[firewalld.add-port-zone]]\nzone = \"\"\nvalue = \"9090/tcp\"\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn unsupported_distro_errors() {
         let module = FirewalldModule;
         let manifest = manifest_with("[firewalld]\nreload = true\n");

@@ -34,6 +34,41 @@ firewall-cmd --permanent --add-service='@{value}'
 # @requires: sudo
 firewall-cmd --permanent --add-rich-rule='@{value}'
 
+# @verb: remove-port-zone
+# @description: Close a permanent port in a zone
+# @requires: sudo
+firewall-cmd --permanent --zone=@{zone} --remove-port='@{value}'
+
+# @verb: remove-service-zone
+# @description: Remove a permanent service from a zone
+# @requires: sudo
+firewall-cmd --permanent --zone=@{zone} --remove-service='@{value}'
+
+# @verb: remove-masquerade
+# @description: Disable masquerade in a zone
+# @requires: sudo
+firewall-cmd --permanent --zone=@{zone} --remove-masquerade
+
+# @verb: forward-zone
+# @description: Add a permanent forward port in a zone
+# @requires: sudo
+firewall-cmd --permanent --zone=@{zone} --add-forward-port=port=@{port}:proto=@{proto}:toport=@{to_port}
+
+# @verb: add-port-zone
+# @description: Open a permanent port in a zone
+# @requires: sudo
+firewall-cmd --permanent --zone=@{zone} --add-port='@{value}'
+
+# @verb: add-service-zone
+# @description: Allow a permanent service in a zone
+# @requires: sudo
+firewall-cmd --permanent --zone=@{zone} --add-service='@{value}'
+
+# @verb: masquerade
+# @description: Enable masquerade in a zone
+# @requires: sudo
+firewall-cmd --permanent --zone=@{zone} --add-masquerade
+
 # @verb: reload
 # @description: Reload firewalld to apply the permanent rules
 # @requires: sudo
@@ -50,3 +85,15 @@ firewall-cmd --query-port='@{value}'
 # @requires: sudo
 # @exit-codes: 1
 firewall-cmd --query-service='@{value}'
+
+# @verb: query-port-zone
+# @description: Check whether a port is open in a zone
+# @requires: sudo
+# @exit-codes: 1
+firewall-cmd --zone=@{zone} --query-port='@{value}'
+
+# @verb: query-service-zone
+# @description: Check whether a service is allowed in a zone
+# @requires: sudo
+# @exit-codes: 1
+firewall-cmd --zone=@{zone} --query-service='@{value}'
