@@ -276,6 +276,43 @@ test ! -e "$WORK/pre-written.txt" ||
 grep -q 'target_user' <<<"$out" ||
   fail "error does not mention target_user: $out"
 
+# Uninstall: stop and disable the unit, then the cleanup removes the files.
+echo "--- uninstall: stop, disable, remove the units ---"
+cat > "$WORK/uninstall.isetup" <<EOF
+target_user = "$TARGET"
+
+[systemd]
+stop = ["$APP.socket"]
+disable = ["$APP.socket"]
+
+[[quadlet]]
+name = "$APP"
+state = "absent"
+EOF
+sudo "$BIN" --config "$CONF" apply "$WORK/uninstall.isetup"
+sudo test ! -e "$SOCK" || fail "$SOCK still exists after cleanup"
+sudo test ! -e "$CONT" || fail "$CONT still exists after cleanup"
+state="$(sudo runuser -u "$TARGET" -- env "XDG_RUNTIME_DIR=/run/user/$TARGET_UID" \
+  systemctl --user is-active "$APP.socket" 2>/dev/null || true)"
+[[ "$state" != "active" ]] || fail "$APP.socket is still active after stop"
+
+# The account is removed in a second manifest, after its services.
+echo "--- uninstall: remove the account ---"
+cat > "$WORK/remove-user.isetup" <<EOF
+[[users.user-linger-disable]]
+name = "$TARGET"
+
+[[users.user-terminate]]
+name = "$TARGET"
+
+[[users.user-remove]]
+name = "$TARGET"
+EOF
+sudo "$BIN" apply "$WORK/remove-user.isetup"
+if getent passwd "$TARGET" >/dev/null; then
+  fail "$TARGET still exists after user-remove"
+fi
+
 cleanup
 trap - EXIT
 echo "E2E_TARGET_USER_OK"
