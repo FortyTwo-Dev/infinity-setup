@@ -236,6 +236,10 @@ autoremove = false
 [packages.distro.fedora]
 install = ["git", "curl", "htop", "dnf-plugins-core"]
 
+[packages.distro.rocky]
+# htop lives in EPEL: use packages from BaseOS/AppStream by default.
+install = ["git", "curl", "tmux", "dnf-plugins-core"]
+
 [packages.distro.debian]
 install = ["git", "curl", "htop", "build-essential"]
 
