@@ -198,8 +198,10 @@ mode = "755"
 
 # Permanent firewalld rules. The keys of [firewalld] are verb names declared in
 # templates/firewalld/contract.toml, and the contract owns the execution order:
-# removals, forward, additions, then a single reload. Each list entry renders
-# one `firewall-cmd` command; every verb runs with sudo.
+# removals, forward, additions, masquerade, then a single reload. Each list entry
+# renders one `firewall-cmd` command; every verb runs with sudo. Zone-scoped
+# verbs (add-port-zone, add-service-zone, forward-zone, masquerade, query-*-zone)
+# take an item table with `zone` and the verb's fields.
 # [firewalld]
 # reload = true
 # add-port = ["9090/tcp"]        # also "9090-9095/tcp", "9090/udp"
@@ -215,6 +217,20 @@ mode = "755"
 # port = 443
 # proto = "tcp"   # or "udp"
 # to_port = 8443
+#
+# Zone-scoped rules: the internal/public split of a real host.
+# [[firewalld.add-port-zone]]
+# zone = "internal"
+# value = "9091/tcp"
+#
+# [[firewalld.forward-zone]]
+# zone = "public"
+# port = 8443
+# proto = "tcp"
+# to_port = 9443
+#
+# [[firewalld.masquerade]]
+# zone = "internal"
 
 # One-off commands with an explicit argv (never a shell string), run after
 # firewalld and before the probes. `creates` skips when the path exists;
