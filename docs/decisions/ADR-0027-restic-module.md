@@ -59,11 +59,14 @@ path, not the password or its content. A secret value in the repository URL
 `[[command]]` with an explicit argv.
 
 **4. Timer.** With `schedule`, the module writes
-`/etc/systemd/system/restic-<name>.service` (oneshot, `ExecStart` quoted) and
-`restic-<name>.timer` (`OnCalendar`, `Persistent=true`), mode 0644, then runs
-`systemctl daemon-reload` and `systemctl enable --now restic-<name>.timer`.
-The units run as root; the backup is a host operation, not a target-session
-one. The service `ExecStart` uses the same argv as the immediate backup.
+`/etc/systemd/system/restic-<name>.service` (oneshot, `Environment=HOME=/root`,
+`ExecStart` quoted) and `restic-<name>.timer` (`OnCalendar`,
+`Persistent=true`), mode 0644, then runs `systemctl daemon-reload` and
+`systemctl enable --now restic-<name>.timer`. The service runs the **whole**
+sequence: the backup as `ExecStart`, then the retention (`forget --prune`) and
+the check as `ExecStartPost` lines when configured. The e2e starts the service
+and checks the backup, the retention and the check in its journal. The units
+run as root; the backup is a host operation, not a target-session one.
 
 **5. Placement and restore.** The module runs after `probe` and before
 `cleanup`: the deployment is verified, then backed up. A restore is an
@@ -71,9 +74,10 @@ operator command (`restic restore <snapshot> --target <dir>`); it never runs in
 an apply because it would overwrite a live tree. The e2e restores the latest
 snapshot and checks the content.
 
-**6. Uninstall.** The module does not remove its units when the manifest is
-absent; an uninstall manifest should disable/remove `restic-<name>.timer` and
-`.service` explicitly (a `[[command]]` or a future `state = "absent"`).
+**6. Uninstall.** `state = "absent"` (default `present`) disables
+`restic-<name>.timer`, removes the `.service` and `.timer` files and reloads
+the system manager. The repository and its data are left untouched: deleting a
+backup repository is never implicit.
 
 ## Consequences
 
@@ -83,9 +87,9 @@ absent; an uninstall manifest should disable/remove `restic-<name>.timer` and
   tested; no new dependency (restic is installed by the packages module, here
   from EPEL on Rocky).
 - **Negative**: a backup runs on every apply, even a no-op one; the timer and
-  the units are rootful and are not removed automatically; restore is not a
-  manifest operation; the password-file path is visible; a repository URL with
-  embedded credentials is not supported.
+  the units are rootful; `state = "absent"` removes the timer but not the
+  repository; restore is not a manifest operation; the password-file path is
+  visible; a repository URL with embedded credentials is not supported.
 - **Trade-offs**: the module covers the standard repository/backup/retention
   flow; an exotic backend, a pre/post hook or a cloud credential stays a
   `[[command]]`. The timer duplicates the backup argv in a unit file; a

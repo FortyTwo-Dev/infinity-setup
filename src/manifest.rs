@@ -141,11 +141,20 @@ pub enum QuadletState {
     Absent,
 }
 
+/// Whether a `[[restic]]` entry is applied or removes its timer units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResticState {
+    #[default]
+    Present,
+    Absent,
+}
+
 /// One `[[restic]]` entry (ADR-0027): a repository, a password file, backup
 /// paths and an optional retention/timer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResticEntry {
     pub name: String,
+    pub state: ResticState,
     pub repository: String,
     pub password_file: String,
     pub paths: Vec<String>,
@@ -1086,8 +1095,9 @@ struct RawCommand {
 #[serde(deny_unknown_fields)]
 struct RawRestic {
     name: String,
-    repository: String,
-    password_file: String,
+    state: Option<String>,
+    repository: Option<String>,
+    password_file: Option<String>,
     #[serde(default)]
     paths: Vec<String>,
     #[serde(default)]
@@ -1625,11 +1635,39 @@ fn parse_restic(stencil: &Manifest, raw: &[RawRestic]) -> Result<Vec<ResticEntry
             {
                 bail!("invalid restic name: `{name}` (expected [a-zA-Z0-9_.-]+)");
             }
-            let repository = stencil.resolve(&entry.repository)?;
+            let state = match entry.state.as_deref() {
+                None | Some("present") => ResticState::Present,
+                Some("absent") => ResticState::Absent,
+                Some(other) => {
+                    bail!("restic `{name}`: unknown state `{other}` (expected present or absent)")
+                }
+            };
+            if state == ResticState::Absent {
+                return Ok(ResticEntry {
+                    name,
+                    state,
+                    repository: String::new(),
+                    password_file: String::new(),
+                    paths: Vec::new(),
+                    exclude: Vec::new(),
+                    keep_daily: None,
+                    keep_weekly: None,
+                    keep_monthly: None,
+                    check: false,
+                    schedule: None,
+                });
+            }
+            let Some(repository) = entry.repository.as_ref() else {
+                bail!("restic `{name}`: `repository` is required");
+            };
+            let repository = stencil.resolve(repository)?;
             if repository.trim().is_empty() {
                 bail!("restic `{name}`: `repository` must not be empty");
             }
-            let password_file = stencil.resolve(&entry.password_file)?;
+            let Some(password_file) = entry.password_file.as_ref() else {
+                bail!("restic `{name}`: `password_file` is required");
+            };
+            let password_file = stencil.resolve(password_file)?;
             if password_file.trim().is_empty() || !Path::new(&password_file).is_absolute() {
                 bail!("restic `{name}`: `password_file` must be an absolute path");
             }
@@ -1676,6 +1714,7 @@ fn parse_restic(stencil: &Manifest, raw: &[RawRestic]) -> Result<Vec<ResticEntry
             }
             Ok(ResticEntry {
                 name,
+                state,
                 repository,
                 password_file,
                 paths,
@@ -3953,6 +3992,7 @@ schedule = "daily"
             manifest.restic[0],
             ResticEntry {
                 name: "atna".to_string(),
+                state: ResticState::Present,
                 repository: "/srv/restic/atna".to_string(),
                 password_file: "/root/restic.pass".to_string(),
                 paths: vec!["/etc/atna".to_string(), "/home/appmgr".to_string()],
@@ -3964,6 +4004,28 @@ schedule = "daily"
                 schedule: Some("daily".to_string()),
             }
         );
+    }
+
+    #[test]
+    fn parses_an_absent_restic_entry_with_only_its_name() {
+        let manifest =
+            crate::manifest::parse("[[restic]]\nname = \"atna\"\nstate = \"absent\"\n").unwrap();
+        assert_eq!(manifest.restic[0].state, ResticState::Absent);
+        assert!(manifest.restic[0].repository.is_empty());
+        assert!(manifest.restic[0].paths.is_empty());
+    }
+
+    #[test]
+    fn a_present_restic_entry_requires_a_repository_and_password() {
+        for content in [
+            "[[restic]]\nname = \"atna\"\npassword_file = \"/p\"\npaths = [\"/d\"]\n",
+            "[[restic]]\nname = \"atna\"\nrepository = \"/r\"\npaths = [\"/d\"]\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
     }
 
     #[test]

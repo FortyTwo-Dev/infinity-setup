@@ -74,6 +74,14 @@ grep -q 'OnCalendar=daily' "$TIMER"
 [ "$(systemctl is-enabled restic-e2e.timer)" = "enabled" ]
 [ "$(systemctl is-active restic-e2e.timer)" = "active" ]
 
+# The timer service runs the whole sequence, not just the backup.
+sudo systemctl start restic-e2e.service
+[ "$(systemctl show -p Result --value restic-e2e.service)" = "success" ]
+journalctl -u restic-e2e.service --no-pager -n 80 | tee "$WORK/timer.log"
+grep -q 'snapshot' "$WORK/timer.log"
+grep -q 'Applying Policy' "$WORK/timer.log"
+grep -q 'no errors were found' "$WORK/timer.log"
+
 # Restore the latest snapshot and check the content.
 sudo restic -r "$REPO" --password-file "$PASS" restore latest \
   --target "$RESTORE" >/dev/null
