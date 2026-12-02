@@ -94,6 +94,40 @@ pub enum QuadletState {
     Absent,
 }
 
+/// One `[[tls]]` entry (ADR-0026): a root CA or a leaf certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsKind {
+    Root,
+    Leaf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsKeyType {
+    Rsa,
+    Ec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsEntry {
+    pub kind: TlsKind,
+    pub name: String,
+    pub dir: String,
+    pub common_name: String,
+    /// Subject alternative names, e.g. `DNS:*.example.test`; leaf only.
+    pub san: Vec<String>,
+    /// The CA name for a leaf; `None` for a root.
+    pub ca: Option<String>,
+    pub days: u64,
+    /// Renew the leaf when it expires within this many days; leaf only.
+    pub renew_days: u64,
+    pub key_type: TlsKeyType,
+    pub key_bits: u32,
+    /// Optional OpenSSL configuration file for advanced extensions.
+    pub config: Option<String>,
+    /// Install the root in the system trust store; root only.
+    pub trust: bool,
+}
+
 /// Podman storage and registry operations (ADR-0021): networks, secrets,
 /// logins, builds and digest-pinned pulls.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -663,6 +697,8 @@ pub struct Manifest {
     pub extracts: Vec<ExtractEntry>,
     /// Git entries from `[[git]]` tables (ADR-0019), resolved at parse time.
     pub git: Vec<GitEntry>,
+    /// TLS entries from `[[tls]]` tables (ADR-0026).
+    pub tls: Vec<TlsEntry>,
     /// Podman operations from the `[podman]` section (ADR-0021).
     pub podman: PodmanSpec,
     /// File entries from `[[file]]` tables.
@@ -716,6 +752,8 @@ struct RawManifest {
     extract: Vec<RawExtract>,
     #[serde(default)]
     git: Vec<RawGit>,
+    #[serde(default)]
+    tls: Vec<RawTls>,
     #[serde(default)]
     podman: RawPodman,
     #[serde(default)]
@@ -950,6 +988,26 @@ struct RawCommand {
     unless: Option<Vec<String>>,
 }
 
+/// One `[[tls]]` entry (ADR-0026).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTls {
+    kind: String,
+    name: String,
+    dir: String,
+    common_name: Option<String>,
+    #[serde(default)]
+    san: Vec<String>,
+    ca: Option<String>,
+    days: Option<u64>,
+    renew_days: Option<u64>,
+    key_type: Option<String>,
+    key_bits: Option<u32>,
+    config: Option<String>,
+    #[serde(default)]
+    trust: bool,
+}
+
 /// One raw value of a generic verb section (ADR-0009, ADR-0010): a boolean is
 /// a flag verb, an array of strings a list verb, an array of tables an item
 /// verb (`[[firewalld.forward]]` -> `forward`). Any other TOML type (integer,
@@ -1014,6 +1072,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         downloads: Vec::new(),
         extracts: Vec::new(),
         git: Vec::new(),
+        tls: Vec::new(),
         podman: PodmanSpec::default(),
         files: Vec::new(),
         quadlets: Vec::new(),
@@ -1059,6 +1118,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         });
     }
     let git = parse_git(&stencil, &raw.git)?;
+    let tls = parse_tls(&stencil, &raw.tls)?;
     let podman = parse_podman(&stencil, &raw.podman)?;
 
     // File entries resolve last: they may reference download dests as well.
@@ -1191,6 +1251,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         downloads,
         extracts,
         git,
+        tls,
         podman,
         files,
         quadlets,
@@ -1352,6 +1413,147 @@ fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>>
             })
         })
         .collect()
+}
+
+/// Resolve and validate the `[[tls]]` entries (ADR-0026).
+fn parse_tls(stencil: &Manifest, raw: &[RawTls]) -> Result<Vec<TlsEntry>> {
+    raw.iter()
+        .map(|entry| {
+            let kind = match entry.kind.as_str() {
+                "root" => TlsKind::Root,
+                "leaf" => TlsKind::Leaf,
+                other => bail!(
+                    "tls `{}`: unknown kind `{other}` (expected root or leaf)",
+                    entry.name
+                ),
+            };
+            let name = stencil.resolve(&entry.name)?;
+            validate_tls_name(&name)?;
+            let dir = stencil.resolve(&entry.dir)?;
+            if dir.trim().is_empty() || !Path::new(&dir).is_absolute() {
+                bail!("tls `{name}`: `dir` must be an absolute path");
+            }
+            let common_name = entry
+                .common_name
+                .as_ref()
+                .map(|cn| stencil.resolve(cn))
+                .transpose()?
+                .unwrap_or_else(|| name.clone());
+            if common_name.trim().is_empty()
+                || common_name.contains('/')
+                || common_name.contains('\n')
+            {
+                bail!("tls `{name}`: invalid `common_name`");
+            }
+            let san = entry
+                .san
+                .iter()
+                .map(|san| stencil.resolve(san))
+                .collect::<Result<Vec<_>>>()?;
+            if san.iter().any(|san| san.trim().is_empty()) {
+                bail!("tls `{name}`: `san` entries must not be empty");
+            }
+            let ca = entry
+                .ca
+                .as_ref()
+                .map(|ca| stencil.resolve(ca))
+                .transpose()?;
+            if let Some(ca) = &ca {
+                validate_tls_name(ca)?;
+            }
+            let days = entry.days.unwrap_or(match kind {
+                TlsKind::Root => 3650,
+                TlsKind::Leaf => 825,
+            });
+            if days == 0 {
+                bail!("tls `{name}`: `days` must be greater than 0");
+            }
+            let renew_days = entry.renew_days.unwrap_or(30);
+            let key_type = match entry.key_type.as_deref().unwrap_or("rsa") {
+                "rsa" => TlsKeyType::Rsa,
+                "ec" => TlsKeyType::Ec,
+                other => bail!("tls `{name}`: unknown `key_type` `{other}` (expected rsa or ec)"),
+            };
+            let key_bits = entry.key_bits.unwrap_or(4096);
+            if key_type == TlsKeyType::Rsa && key_bits < 2048 {
+                bail!("tls `{name}`: RSA `key_bits` must be at least 2048");
+            }
+            if key_type == TlsKeyType::Ec && entry.key_bits.is_some() {
+                bail!("tls `{name}`: `key_bits` is only valid with `key_type = \"rsa\"`");
+            }
+            let config = entry
+                .config
+                .as_ref()
+                .map(|config| stencil.resolve(config))
+                .transpose()?;
+            if let Some(config) = &config
+                && (config.trim().is_empty() || !Path::new(config).is_absolute())
+            {
+                bail!("tls `{name}`: `config` must be an absolute path");
+            }
+            match kind {
+                TlsKind::Root => {
+                    if ca.is_some() {
+                        bail!("tls `{name}`: a root must not set `ca`");
+                    }
+                    if !san.is_empty() {
+                        bail!("tls `{name}`: a root must not set `san`");
+                    }
+                    if entry.renew_days.is_some() {
+                        bail!("tls `{name}`: `renew_days` is only valid on a leaf");
+                    }
+                }
+                TlsKind::Leaf => {
+                    let Some(ca) = &ca else {
+                        bail!("tls `{name}`: a leaf requires `ca`");
+                    };
+                    if ca == &name {
+                        bail!("tls `{name}`: a leaf cannot use itself as its CA");
+                    }
+                    if san.is_empty() {
+                        bail!("tls `{name}`: a leaf requires at least one `san`");
+                    }
+                    if renew_days == 0 {
+                        bail!("tls `{name}`: leaf `renew_days` must be greater than 0");
+                    }
+                    if renew_days >= days {
+                        bail!("tls `{name}`: leaf `renew_days` must be less than `days`");
+                    }
+                    if entry.trust {
+                        bail!("tls `{name}`: `trust` is only valid on a root");
+                    }
+                }
+            }
+            Ok(TlsEntry {
+                kind,
+                name,
+                dir,
+                common_name,
+                san,
+                ca,
+                days,
+                renew_days: match kind {
+                    TlsKind::Root => 0,
+                    TlsKind::Leaf => renew_days,
+                },
+                key_type,
+                key_bits,
+                config,
+                trust: entry.trust,
+            })
+        })
+        .collect()
+}
+
+fn validate_tls_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        bail!("invalid tls name: `{name}` (expected [a-zA-Z0-9_.-]+)");
+    }
+    Ok(())
 }
 
 /// Resolve and validate the `[podman]` section (ADR-0021).
@@ -3294,6 +3496,97 @@ ref = "main"
         .unwrap();
         assert_eq!(manifest.git[0].dest, "/home/app/src/app");
         assert_eq!(manifest.git[0].reference.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn parses_tls_entries() {
+        let manifest = crate::manifest::parse(
+            r#"
+[[tls]]
+kind = "root"
+name = "atna-root"
+dir = "/etc/atna/tls"
+trust = true
+
+[[tls]]
+kind = "leaf"
+name = "wildcard"
+dir = "/etc/atna/tls"
+ca = "atna-root"
+common_name = "*.atnasuite.internal"
+san = ["DNS:*.atnasuite.internal", "DNS:atnasuite.internal"]
+days = 825
+renew_days = 30
+key_type = "ec"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.tls[0],
+            TlsEntry {
+                kind: TlsKind::Root,
+                name: "atna-root".to_string(),
+                dir: "/etc/atna/tls".to_string(),
+                common_name: "atna-root".to_string(),
+                san: Vec::new(),
+                ca: None,
+                days: 3650,
+                renew_days: 0,
+                key_type: TlsKeyType::Rsa,
+                key_bits: 4096,
+                config: None,
+                trust: true,
+            }
+        );
+        assert_eq!(manifest.tls[1].kind, TlsKind::Leaf);
+        assert_eq!(manifest.tls[1].key_type, TlsKeyType::Ec);
+        assert_eq!(manifest.tls[1].ca.as_deref(), Some("atna-root"));
+        assert_eq!(manifest.tls[1].days, 825);
+        assert_eq!(manifest.tls[1].renew_days, 30);
+    }
+
+    #[test]
+    fn rejects_invalid_tls_entries() {
+        for content in [
+            "[[tls]]\nkind = \"other\"\nname = \"x\"\ndir = \"/etc/x\"\n",
+            "[[tls]]\nkind = \"root\"\nname = \"\"\ndir = \"/etc/x\"\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"relative\"\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\ndays = 0\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nca = \"y\"\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nsan = [\"DNS:x\"]\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nrenew_days = 3\n",
+            "[[tls]]\nkind = \"leaf\"\nname = \"x\"\ndir = \"/etc/x\"\nsan = [\"DNS:x\"]\n",
+            "[[tls]]\nkind = \"leaf\"\nname = \"x\"\ndir = \"/etc/x\"\nca = \"ca\"\n",
+            "[[tls]]\nkind = \"leaf\"\nname = \"x\"\ndir = \"/etc/x\"\nca = \"x\"\nsan = [\"DNS:x\"]\n",
+            "[[tls]]\nkind = \"leaf\"\nname = \"x\"\ndir = \"/etc/x\"\nca = \"ca\"\nsan = [\"DNS:x\"]\ndays = 10\nrenew_days = 10\n",
+            "[[tls]]\nkind = \"leaf\"\nname = \"x\"\ndir = \"/etc/x\"\nca = \"ca\"\nsan = [\"DNS:x\"]\ntrust = true\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nkey_type = \"dsa\"\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nkey_type = \"ec\"\nkey_bits = 2048\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nconfig = \"relative.cnf\"\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nbogus = 1\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_variables_in_tls() {
+        let manifest = crate::manifest::parse(
+            r#"
+[variable]
+tls_dir = "/etc/atna/tls"
+
+[[tls]]
+kind = "root"
+name = "atna-root"
+dir = "@{variable.tls_dir}"
+"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.tls[0].dir, "/etc/atna/tls");
     }
 
     #[test]

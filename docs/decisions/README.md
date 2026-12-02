@@ -30,3 +30,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0023](./ADR-0023-resilient-probes.md) | Resilient probes: retries, internal CA and TLS expiry | Proposed |
 | [ADR-0024](./ADR-0024-firewalld-zones.md) | Explicit firewalld zones | Proposed |
 | [ADR-0025](./ADR-0025-restart-if-changed.md) | Restart units only when something changed | Proposed |
+| [ADR-0026](./ADR-0026-tls-module.md) | Typed TLS/CA module | Proposed |

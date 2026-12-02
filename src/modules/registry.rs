@@ -11,6 +11,7 @@ use crate::modules::podman::PodmanModule;
 use crate::modules::probe::ProbeModule;
 use crate::modules::quadlet::QuadletModule;
 use crate::modules::systemd::SystemdModule;
+use crate::modules::tls::TlsModule;
 use crate::modules::users::UsersModule;
 
 /// Return every registered module, in execution order.
@@ -22,6 +23,7 @@ pub fn all_modules() -> Vec<Box<dyn Module>> {
         Box::new(ExtractModule),
         Box::new(GitModule),
         Box::new(FileModule),
+        Box::new(TlsModule),
         Box::new(PodmanModule),
         Box::new(QuadletModule),
         Box::new(SystemdModule),
@@ -51,6 +53,7 @@ mod tests {
                 "extract",
                 "git",
                 "file",
+                "tls",
                 "podman",
                 "quadlet",
                 "systemd",
