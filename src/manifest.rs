@@ -298,13 +298,24 @@ impl ExtractEntry {
     }
 }
 
+/// The manifest's target choice (ADR-0015).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetSetting {
+    /// `target_user = false`: ignore the config default for this manifest.
+    Off,
+    /// `target_user = "<name>"`: target this account.
+    User(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Manifest {
-    /// Account targeted by quadlet/systemd for this manifest (ADR-0012).
-    /// Overrides the config's `target_user`; resolved per module with
-    /// `getent passwd`. `None` falls back to the config value, then to the
-    /// invoking user.
-    pub target_user: Option<String>,
+    /// Target choice for quadlet/systemd in this manifest (ADR-0012,
+    /// ADR-0015): absent falls back to the config default, `Off` ignores it,
+    /// `User` targets the account.
+    pub target_user: Option<TargetSetting>,
+    /// Rootless/rootful override for this manifest (ADR-0015); absent falls
+    /// back to the config default.
+    pub user_mode: Option<bool>,
     pub packages: PackagesSpec,
     /// Per-distribution overrides, keyed by distro id (e.g. "arch").
     pub per_distro: BTreeMap<String, PackagesSpec>,
@@ -338,10 +349,19 @@ pub struct Manifest {
     pub refs: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+enum RawTargetSetting {
+    Off(bool),
+    User(String),
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 struct RawManifest {
     #[serde(default)]
-    target_user: Option<String>,
+    target_user: Option<RawTargetSetting>,
+    #[serde(default)]
+    user_mode: Option<bool>,
     #[serde(default)]
     packages: RawPackages,
     #[serde(default)]
@@ -459,7 +479,8 @@ pub fn parse(content: &str) -> Result<Manifest> {
     // cross-reference table (@{download.<name>.dest}, @{download[<i>].dest})
     // in one pass.
     let stencil = Manifest {
-        target_user: raw.target_user.clone(),
+        target_user: None,
+        user_mode: None,
         packages: base.clone(),
         per_distro: per_distro.clone(),
         variables: raw.variable.clone(),
@@ -472,6 +493,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         users: BTreeMap::new(),
         refs: BTreeMap::new(),
     };
+    let target_user = resolve_target(&stencil, raw.target_user.as_ref())?;
 
     let mut downloads = Vec::new();
     let mut refs = BTreeMap::new();
@@ -559,7 +581,8 @@ pub fn parse(content: &str) -> Result<Manifest> {
     let users = resolve_verb_map(&stencil, &raw.users)?;
 
     Ok(Manifest {
-        target_user: raw.target_user,
+        target_user,
+        user_mode: raw.user_mode,
         packages: base,
         per_distro,
         variables: raw.variable,
@@ -572,6 +595,27 @@ pub fn parse(content: &str) -> Result<Manifest> {
         users,
         refs,
     })
+}
+
+/// Resolve the manifest's target choice (ADR-0015): `false` disables the
+/// config default, a string is resolved against the variables and validated as
+/// a login, `true` is meaningless.
+fn resolve_target(
+    stencil: &Manifest,
+    raw: Option<&RawTargetSetting>,
+) -> Result<Option<TargetSetting>> {
+    match raw {
+        None => Ok(None),
+        Some(RawTargetSetting::Off(false)) => Ok(Some(TargetSetting::Off)),
+        Some(RawTargetSetting::Off(true)) => {
+            bail!("`target_user = true` is not valid: use an account name or false")
+        }
+        Some(RawTargetSetting::User(name)) => {
+            let name = stencil.resolve(name)?;
+            crate::target::validate_name(&name)?;
+            Ok(Some(TargetSetting::User(name)))
+        }
+    }
 }
 
 /// Resolve `@{...}` references in every item of a list field.
@@ -1850,7 +1894,38 @@ name = "@{variable.svc}"
     #[test]
     fn parses_manifest_target_user() {
         let manifest = parse("target_user = \"appmgr\"\n").unwrap();
-        assert_eq!(manifest.target_user.as_deref(), Some("appmgr"));
+        assert_eq!(
+            manifest.target_user,
+            Some(TargetSetting::User("appmgr".to_string()))
+        );
+    }
+
+    #[test]
+    fn manifest_target_user_off_disables_the_default() {
+        let manifest = parse("target_user = false\n").unwrap();
+        assert_eq!(manifest.target_user, Some(TargetSetting::Off));
+    }
+
+    #[test]
+    fn manifest_target_user_true_is_rejected() {
+        let err = parse("target_user = true\n").unwrap_err();
+        assert!(err.to_string().contains("target_user"), "got: {err}");
+    }
+
+    #[test]
+    fn manifest_target_user_resolves_variables() {
+        let manifest =
+            parse("target_user = \"@{variable.app_user}\"\n\n[variable]\napp_user = \"appmgr\"\n")
+                .unwrap();
+        assert_eq!(
+            manifest.target_user,
+            Some(TargetSetting::User("appmgr".to_string()))
+        );
+    }
+
+    #[test]
+    fn manifest_target_user_rejects_an_invalid_name() {
+        assert!(parse("target_user = \"--service=files\"\n").is_err());
     }
 
     #[test]
@@ -1861,6 +1936,17 @@ name = "@{variable.svc}"
     #[test]
     fn manifest_target_user_must_be_a_string() {
         assert!(parse("target_user = 1\n").is_err());
+    }
+
+    #[test]
+    fn parses_manifest_user_mode() {
+        assert_eq!(parse("user_mode = false\n").unwrap().user_mode, Some(false));
+        assert_eq!(parse("").unwrap().user_mode, None);
+    }
+
+    #[test]
+    fn manifest_user_mode_must_be_a_bool() {
+        assert!(parse("user_mode = \"false\"\n").is_err());
     }
 
     #[test]

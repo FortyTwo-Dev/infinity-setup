@@ -1,5 +1,11 @@
 # Example Infinity Setup manifest (.isetup)
 # Declares machine configuration; modules translate it per distribution.
+#
+# Target account for quadlet/systemd (ADR-0015). The config may set a machine
+# default; `target_user = false` ignores it, and `user_mode` overrides the
+# config rootless/rootful mode for this manifest.
+# target_user = "appmgr"
+# user_mode = true
 
 # User-defined variables, referenced as @{variable.<key>} in other sections.
 [variable]

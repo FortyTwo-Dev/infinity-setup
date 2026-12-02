@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, TargetSetting};
 use crate::target::{TargetUser, validate_name};
 
 /// Path of the system-wide config file: the last file consulted before the
@@ -56,9 +56,6 @@ impl Config {
         let target_user = raw.target_user;
         if let Some(name) = &target_user {
             validate_name(name).context("parsing `target_user`")?;
-            if !user_mode {
-                bail!("`target_user` requires `user_mode = true` (rootless)");
-            }
         }
         Ok(Config {
             templates_dir: raw
@@ -70,13 +67,27 @@ impl Config {
         })
     }
 
-    /// The effective target name for one manifest: the manifest value wins over
-    /// the machine default.
+    /// The rootless/rootful mode for one manifest: the manifest override wins
+    /// over the machine default (ADR-0015).
+    pub fn effective_user_mode(&self, manifest: &Manifest) -> bool {
+        manifest.user_mode.unwrap_or(self.user_mode)
+    }
+
+    /// The effective target name for one manifest: an explicit manifest value
+    /// wins (`Off` disables the default), otherwise the config default applies
+    /// only in rootless mode.
     pub fn target_name<'a>(&'a self, manifest: &'a Manifest) -> Option<&'a str> {
-        manifest
-            .target_user
-            .as_deref()
-            .or(self.target_user.as_deref())
+        match &manifest.target_user {
+            Some(TargetSetting::Off) => None,
+            Some(TargetSetting::User(name)) => Some(name),
+            None => {
+                if self.effective_user_mode(manifest) {
+                    self.target_user.as_deref()
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     /// Validate the target configuration without resolving the account, so a
@@ -85,7 +96,7 @@ impl Config {
         let Some(name) = self.target_name(manifest) else {
             return Ok(());
         };
-        if !self.user_mode {
+        if !self.effective_user_mode(manifest) {
             bail!("`target_user` requires `user_mode = true` (rootless)");
         }
         validate_name(name)
@@ -100,7 +111,7 @@ impl Config {
         let Some(name) = self.target_name(manifest) else {
             return Ok(None);
         };
-        if !self.user_mode {
+        if !self.effective_user_mode(manifest) {
             bail!("`target_user` requires `user_mode = true` (rootless)");
         }
         Ok(Some(TargetUser::resolve(name)?))
@@ -211,9 +222,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_rejects_target_user_in_rootful_mode() {
-        let err = Config::parse("target_user = \"appmgr\"\nuser_mode = false\n").unwrap_err();
-        assert!(err.to_string().contains("target_user"), "got: {err}");
+    fn parse_accepts_target_user_in_rootful_mode() {
+        // A rootful manifest can opt out; the contradiction is per manifest.
+        let config = Config::parse("target_user = \"appmgr\"\nuser_mode = false\n").unwrap();
+        assert!(!config.user_mode);
+        assert_eq!(config.target_user.as_deref(), Some("appmgr"));
     }
 
     #[test]
@@ -235,6 +248,38 @@ mod tests {
     }
 
     #[test]
+    fn target_name_off_disables_the_default() {
+        let config = Config {
+            target_user: Some("machine".into()),
+            ..Config::default()
+        };
+        let manifest = crate::manifest::parse("target_user = false\n").unwrap();
+        assert_eq!(config.target_name(&manifest), None);
+    }
+
+    #[test]
+    fn target_name_uses_a_manifest_user_mode_override() {
+        let config = Config {
+            user_mode: false,
+            target_user: Some("machine".into()),
+            ..Config::default()
+        };
+        let manifest = crate::manifest::parse("user_mode = true\n").unwrap();
+        assert_eq!(config.target_name(&manifest), Some("machine"));
+    }
+
+    #[test]
+    fn check_target_ignores_the_config_target_in_rootful_mode() {
+        let config = Config {
+            user_mode: false,
+            target_user: Some("machine".into()),
+            ..Config::default()
+        };
+        let manifest = crate::manifest::parse("").unwrap();
+        assert!(config.check_target(&manifest).is_ok());
+    }
+
+    #[test]
     fn check_target_rejects_rootful_mode() {
         let config = Config {
             user_mode: false,
@@ -246,9 +291,13 @@ mod tests {
 
     #[test]
     fn check_target_rejects_an_invalid_manifest_name() {
-        let config = Config::default();
-        let manifest = crate::manifest::parse("target_user = \"--service=files\"\n").unwrap();
-        assert!(config.check_target(&manifest).is_err());
+        // The manifest parser already rejects it; this pins the method's own
+        // guard for programmatic construction.
+        let manifest = Manifest {
+            target_user: Some(TargetSetting::User("--service=files".into())),
+            ..Manifest::default()
+        };
+        assert!(Config::default().check_target(&manifest).is_err());
     }
 
     #[test]

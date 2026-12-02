@@ -19,3 +19,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0012](./ADR-0012-target-user-rootless-units.md) | Target user for rootless quadlet and systemd units | Proposed |
 | [ADR-0013](./ADR-0013-reliable-argv.md) | Reliable argv tokenization for template commands | Proposed |
 | [ADR-0014](./ADR-0014-step-guards.md) | Step guards, idempotent writes and explicit unit modes | Proposed |
+| [ADR-0015](./ADR-0015-target-overrides.md) | Per-manifest target and user-mode overrides | Proposed |

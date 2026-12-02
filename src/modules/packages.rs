@@ -56,6 +56,7 @@ mod tests {
     fn manifest_with(spec: PackagesSpec) -> Manifest {
         Manifest {
             target_user: None,
+            user_mode: None,
             packages: spec,
             per_distro: Default::default(),
             variables: Default::default(),
@@ -94,6 +95,7 @@ mod tests {
         let module = PackagesModule;
         let manifest = Manifest {
             target_user: None,
+            user_mode: None,
             packages: PackagesSpec {
                 update: false,
                 upgrade: false,
