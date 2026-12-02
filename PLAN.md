@@ -16,7 +16,8 @@ argv is distribution-independent.
 
 - Rust CLI: `detect`, `check`, `plan`, `apply`; several manifests per command,
   a two-pass preflight, `--config` and `--distro`.
-- Manifest: packages (with per-distro overrides), users, download, extract, git,
+- Manifest: packages (with per-distro overrides and EPEL/CRB/COPR/PPA
+  repositories), users, download, extract, git,
   tls (root/leaf, SAN, renewal, trust, OpenSSL config), restic (init/backup/
   retention/check/timer), file (copy/move/symlink/
   mkdir/remove/remove-dir, managed blocks, recursive mode/owner), podman
@@ -74,8 +75,8 @@ operator command, tested by the e2e.
 
 ### Extensions
 
-- packages: EPEL/CRB/COPR/PPA repositories, pinned versions, groupinstall, hold,
-  local RPM.
+- packages: pinned versions, groupinstall, hold, local RPM (repositories are
+  done, ADR-0028).
 - extract: 7z and other formats.
 - download: auth/headers (secrets from files), retries, checksums other than
   sha256.

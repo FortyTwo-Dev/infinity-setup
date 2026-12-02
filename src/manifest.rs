@@ -13,6 +13,23 @@ pub struct PackagesSpec {
     pub install: Vec<String>,
     pub remove: Vec<String>,
     pub autoremove: bool,
+    /// Repositories to enable before the package verbs.
+    pub repos: Vec<RepoEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoKind {
+    Epel,
+    Crb,
+    Copr,
+    Ppa,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoEntry {
+    pub kind: RepoKind,
+    /// COPR project (`owner/project`) or PPA (`ppa:owner/archive`).
+    pub id: Option<String>,
 }
 
 /// One `[[download]]` entry. Fields are stored with `@{variable.*}` references
@@ -1084,32 +1101,81 @@ struct RawPackages {
     #[serde(default)]
     autoremove: Option<bool>,
     #[serde(default)]
+    repo: Vec<RawRepo>,
+    #[serde(default)]
     distro: BTreeMap<String, RawPackages>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRepo {
+    kind: String,
+    id: Option<String>,
+}
+
 impl RawPackages {
-    fn overlay(&self, base: &PackagesSpec) -> PackagesSpec {
-        PackagesSpec {
+    fn overlay(&self, base: &PackagesSpec) -> Result<PackagesSpec> {
+        Ok(PackagesSpec {
             update: self.update.unwrap_or(base.update),
             upgrade: self.upgrade.unwrap_or(base.upgrade),
             install: self.install.clone().unwrap_or_else(|| base.install.clone()),
             remove: self.remove.clone().unwrap_or_else(|| base.remove.clone()),
             autoremove: self.autoremove.unwrap_or(base.autoremove),
-        }
+            repos: if self.repo.is_empty() {
+                base.repos.clone()
+            } else {
+                parse_repos(&self.repo)?
+            },
+        })
     }
+}
+
+fn parse_repos(raw: &[RawRepo]) -> Result<Vec<RepoEntry>> {
+    raw.iter()
+        .map(|repo| {
+            let kind = match repo.kind.as_str() {
+                "epel" => RepoKind::Epel,
+                "crb" => RepoKind::Crb,
+                "copr" => RepoKind::Copr,
+                "ppa" => RepoKind::Ppa,
+                other => {
+                    bail!("unknown repository kind `{other}` (expected epel, crb, copr or ppa)")
+                }
+            };
+            let id = repo.id.clone();
+            match kind {
+                RepoKind::Epel | RepoKind::Crb => {
+                    if id.is_some() {
+                        bail!("repository `{}` does not take an `id`", repo.kind);
+                    }
+                }
+                RepoKind::Copr | RepoKind::Ppa => {
+                    let Some(id) = &id else {
+                        bail!("repository `{}` requires an `id`", repo.kind);
+                    };
+                    if id.trim().is_empty()
+                        || id.chars().any(|c| c.is_whitespace() || c.is_control())
+                    {
+                        bail!("repository `{}`: invalid `id` `{id}`", repo.kind);
+                    }
+                }
+            }
+            Ok(RepoEntry { kind, id })
+        })
+        .collect()
 }
 
 pub fn parse(content: &str) -> Result<Manifest> {
     let raw: RawManifest = toml::from_str(content).with_context(|| "parsing .isetup file")?;
 
-    let base = raw.packages.overlay(&PackagesSpec::default());
+    let base = raw.packages.overlay(&PackagesSpec::default())?;
 
     let per_distro: BTreeMap<String, PackagesSpec> = raw
         .packages
         .distro
         .iter()
-        .map(|(id, raw_spec)| (id.clone(), raw_spec.overlay(&base)))
-        .collect();
+        .map(|(id, raw_spec)| Ok((id.clone(), raw_spec.overlay(&base)?)))
+        .collect::<Result<_>>()?;
 
     // Resolve @{variable.*} in download/extract fields and build the
     // cross-reference table (@{download.<name>.dest}, @{download[<i>].dest})
@@ -2280,6 +2346,65 @@ install = ["git", "curl"]
         let manifest = parse("").unwrap();
         assert_eq!(manifest.packages, PackagesSpec::default());
         assert!(manifest.per_distro.is_empty());
+    }
+
+    #[test]
+    fn parses_package_repositories() {
+        let content = r#"
+[packages]
+install = ["htop"]
+
+[[packages.repo]]
+kind = "epel"
+
+[[packages.repo]]
+kind = "crb"
+
+[packages.distro.rocky]
+install = ["htop"]
+
+[[packages.distro.rocky.repo]]
+kind = "copr"
+id = "user/project"
+"#;
+        let manifest = parse(content).unwrap();
+        assert_eq!(
+            manifest.packages.repos,
+            vec![
+                RepoEntry {
+                    kind: RepoKind::Epel,
+                    id: None
+                },
+                RepoEntry {
+                    kind: RepoKind::Crb,
+                    id: None
+                },
+            ]
+        );
+        assert_eq!(
+            manifest.packages_for("rocky").repos,
+            vec![RepoEntry {
+                kind: RepoKind::Copr,
+                id: Some("user/project".to_string())
+            }]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_package_repositories() {
+        for content in [
+            "[packages]\n[[packages.repo]]\nkind = \"unknown\"\n",
+            "[packages]\n[[packages.repo]]\nkind = \"epel\"\nid = \"x\"\n",
+            "[packages]\n[[packages.repo]]\nkind = \"crb\"\nid = \"x\"\n",
+            "[packages]\n[[packages.repo]]\nkind = \"copr\"\n",
+            "[packages]\n[[packages.repo]]\nkind = \"ppa\"\n",
+            "[packages]\n[[packages.repo]]\nkind = \"ppa\"\nid = \" \"\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
     }
 
     #[test]
