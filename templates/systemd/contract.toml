@@ -1,5 +1,5 @@
 name = "systemd"
-order = ["reload", "enable", "start", "restart", "stop", "disable"]
+order = ["reload", "enable", "start", "restart", "stop", "disable", "status", "is-active", "is-enabled"]
 
 [[distros]]
 id = "fedora"
@@ -41,4 +41,13 @@ kind = "list"
 kind = "list"
 
 [verbs.disable]
+kind = "list"
+
+[verbs.status]
+kind = "list"
+
+[verbs.is-active]
+kind = "list"
+
+[verbs.is-enabled]
 kind = "list"

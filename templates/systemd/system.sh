@@ -34,3 +34,21 @@ systemctl stop @{packages}
 # @description: Disable system units
 # @requires: sudo
 systemctl disable @{packages}
+
+# @verb: status
+# @description: Show the status of system units
+# @requires: sudo
+# @exit-codes: 3 4
+systemctl status @{packages}
+
+# @verb: is-active
+# @description: Check whether system units are active
+# @requires: sudo
+# @exit-codes: 3 4
+systemctl is-active @{packages}
+
+# @verb: is-enabled
+# @description: Check whether system units are enabled
+# @requires: sudo
+# @exit-codes: 1
+systemctl is-enabled @{packages}
