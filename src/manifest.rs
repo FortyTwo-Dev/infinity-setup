@@ -665,6 +665,7 @@ fn validate_item_fields(verb: &str, item: &BTreeMap<String, String>) -> Result<(
 pub enum ArchiveFormat {
     Tar,
     Zip,
+    SevenZ,
 }
 
 impl ArchiveFormat {
@@ -673,6 +674,7 @@ impl ArchiveFormat {
         match self {
             ArchiveFormat::Tar => "tar",
             ArchiveFormat::Zip => "zip",
+            ArchiveFormat::SevenZ => "sevenz",
         }
     }
 }
@@ -687,12 +689,15 @@ impl ExtractEntry {
                     Ok(ArchiveFormat::Tar)
                 }
                 "zip" => Ok(ArchiveFormat::Zip),
+                "7z" | "sevenz" => Ok(ArchiveFormat::SevenZ),
                 other => bail!("unsupported extract format: {other}"),
             };
         }
         let lower = self.source.to_lowercase();
         if lower.ends_with(".zip") {
             Ok(ArchiveFormat::Zip)
+        } else if lower.ends_with(".7z") {
+            Ok(ArchiveFormat::SevenZ)
         } else if lower.ends_with(".tar")
             || lower.ends_with(".tar.gz")
             || lower.ends_with(".tgz")
@@ -2680,6 +2685,7 @@ dest = "/tmp/b"
             ("/x/a.tgz", ArchiveFormat::Tar),
             ("/x/a.tar.xz", ArchiveFormat::Tar),
             ("/x/a.zip", ArchiveFormat::Zip),
+            ("/x/a.7z", ArchiveFormat::SevenZ),
         ];
         for (src, expected) in cases {
             let e = ExtractEntry {

@@ -1,5 +1,5 @@
 name = "extract"
-order = ["tar", "zip"]
+order = ["tar", "zip", "sevenz"]
 
 [[distros]]
 id = "fedora"
@@ -35,4 +35,7 @@ detect = ["arch"]
 kind = "list"
 
 [verbs.zip]
+kind = "list"
+
+[verbs.sevenz]
 kind = "list"
