@@ -341,6 +341,7 @@ mode = "755"
 # keep_monthly = 6
 # check = true
 # schedule = "daily"
+# state = "present"   # "absent" stops/removes the timer, keeps the repository
 
 [packages]
 # Refresh the package index / check for updates.
