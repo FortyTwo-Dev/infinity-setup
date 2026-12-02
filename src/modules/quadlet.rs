@@ -45,7 +45,7 @@ impl Module for QuadletModule {
         // rootless manager, never written into its home.
         let dirs = match &target {
             Some(target) => QuadletDirs::target(&home, target.uid),
-            None if config.user_mode => QuadletDirs::user(&home),
+            None if config.effective_user_mode(manifest) => QuadletDirs::user(&home),
             None => QuadletDirs::system(&home),
         };
 
@@ -346,6 +346,19 @@ socket = ["8443/tcp"]
     #[test]
     fn target_user_requires_rootless_mode() {
         let module = QuadletModule;
+        let manifest = manifest_with(
+            "target_user = \"root\"\n\n[[quadlet]]\nname = \"app\"\nimage = \"docker.io/app@sha256:def\"\n",
+        );
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        assert!(module.plan("fedora", &manifest, &config).is_err());
+    }
+
+    #[test]
+    fn a_rootful_manifest_ignores_the_config_target() {
+        let module = QuadletModule;
         let manifest =
             manifest_with("[[quadlet]]\nname = \"app\"\nimage = \"docker.io/app@sha256:def\"\n");
         let config = Config {
@@ -353,6 +366,11 @@ socket = ["8443/tcp"]
             target_user: Some("root".to_string()),
             ..Config::default()
         };
-        assert!(module.plan("fedora", &manifest, &config).is_err());
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        assert_eq!(
+            write(&plan.steps[0]).dest,
+            "/etc/containers/systemd/app.container"
+        );
     }
 }

@@ -42,7 +42,7 @@ impl Module for SystemdModule {
         // account itself is resolved only when a step actually renders, so an
         // inactive section does not require the account to exist yet.
         let target_configured = config.target_name(manifest).is_some();
-        let template = if target_configured || config.user_mode {
+        let template = if target_configured || config.effective_user_mode(manifest) {
             "user.sh"
         } else {
             "system.sh"
@@ -478,13 +478,27 @@ mod tests {
     #[test]
     fn target_user_requires_rootless_mode() {
         let module = SystemdModule;
+        let manifest = manifest_with("target_user = \"root\"\n\n[systemd]\nreload = true\n");
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        assert!(module.plan("fedora", &manifest, &config).is_err());
+    }
+
+    #[test]
+    fn a_rootful_manifest_ignores_the_config_target() {
+        let module = SystemdModule;
         let manifest = manifest_with("[systemd]\nreload = true\n");
         let config = Config {
             user_mode: false,
             target_user: Some("root".to_string()),
             ..Config::default()
         };
-        assert!(module.plan("fedora", &manifest, &config).is_err());
+        let plan = module.plan("fedora", &manifest, &config).unwrap();
+
+        assert_eq!(cmd(&plan.steps[0]).argv, vec!["systemctl", "daemon-reload"]);
+        assert!(cmd(&plan.steps[0]).sudo);
     }
 
     #[test]
