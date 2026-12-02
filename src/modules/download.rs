@@ -28,14 +28,15 @@ impl Module for DownloadModule {
             .distro(distro_id)
             .ok_or_else(|| anyhow!("unsupported distro: {distro_id}"))?;
 
-        let items = manifest.download_items();
-        if items.is_empty() {
+        let groups = manifest.download_items();
+        if groups.is_empty() {
             return Ok(Plan::default());
         }
 
         let mut values: BTreeMap<String, VerbValue> = BTreeMap::new();
-        values.insert("fetch".to_string(), VerbValue::Items(items.clone()));
-        values.insert("verify".to_string(), VerbValue::Items(items));
+        for (verb, items) in groups {
+            values.insert(verb, VerbValue::Items(items));
+        }
 
         let steps = templates.steps_for(distro, &values)?;
         Ok(Plan { steps })
@@ -71,7 +72,12 @@ mod tests {
             name: None,
             url: url.to_string(),
             dest: dest.to_string(),
+            headers: Vec::new(),
+            config_file: None,
+            retries: 0,
+            retry_delay: 2,
             sha256: sha256.map(str::to_string),
+            sha512: None,
         }
     }
 

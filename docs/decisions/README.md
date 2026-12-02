@@ -34,3 +34,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0027](./ADR-0027-restic-module.md) | Typed restic module | Proposed |
 | [ADR-0028](./ADR-0028-package-repositories.md) | Package repositories | Proposed |
 | [ADR-0029](./ADR-0029-7z-extract.md) | 7z extraction | Proposed |
+| [ADR-0030](./ADR-0030-download-extensions.md) | Download auth, headers, retries and SHA512 | Proposed |

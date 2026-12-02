@@ -1,5 +1,5 @@
 name = "download"
-order = ["fetch", "verify"]
+order = ["fetch", "verify", "verify-sha512"]
 
 [[distros]]
 id = "fedora"
@@ -35,4 +35,7 @@ detect = ["arch"]
 kind = "list"
 
 [verbs.verify]
+kind = "list"
+
+[verbs.verify-sha512]
 kind = "list"

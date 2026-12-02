@@ -39,7 +39,37 @@ pub struct DownloadEntry {
     pub name: Option<String>,
     pub url: String,
     pub dest: String,
+    pub headers: Vec<String>,
+    pub config_file: Option<String>,
+    pub retries: u32,
+    pub retry_delay: u64,
     pub sha256: Option<String>,
+    pub sha512: Option<String>,
+}
+
+impl DownloadEntry {
+    /// Optional curl flags: retries, headers and a config file. The result is
+    /// inserted into the template command and tokenized there.
+    fn curl_args(&self) -> String {
+        let mut args = Vec::new();
+        if self.retries > 0 {
+            args.push(format!(
+                "--retry {} --retry-delay {} --retry-connrefused",
+                self.retries, self.retry_delay
+            ));
+        }
+        for header in &self.headers {
+            args.push(format!("-H {}", quote_command_value(header)));
+        }
+        if let Some(config) = &self.config_file {
+            args.push(format!("--config {}", quote_command_value(config)));
+        }
+        args.join(" ")
+    }
+}
+
+fn quote_command_value(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// One `[[extract]]` entry. `source` and `dest` are stored with all
@@ -827,7 +857,19 @@ struct RawDownload {
     name: Option<String>,
     url: String,
     dest: String,
+    #[serde(default)]
+    headers: Vec<String>,
+    config_file: Option<String>,
+    #[serde(default)]
+    retries: u32,
+    #[serde(default = "default_retry_delay")]
+    retry_delay: u64,
     sha256: Option<String>,
+    sha512: Option<String>,
+}
+
+fn default_retry_delay() -> u64 {
+    2
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1213,7 +1255,33 @@ pub fn parse(content: &str) -> Result<Manifest> {
     for (i, d) in raw.download.iter().enumerate() {
         let url = stencil.resolve(&d.url)?;
         let dest = stencil.resolve(&d.dest)?;
+        let headers = d
+            .headers
+            .iter()
+            .map(|header| stencil.resolve(header))
+            .collect::<Result<Vec<_>>>()?;
+        if headers.iter().any(|header| {
+            header.trim().is_empty() || header.contains('\n') || header.contains('\r')
+        }) {
+            bail!("download `{url}`: `headers` entries must not be empty or contain a newline");
+        }
+        let config_file = d
+            .config_file
+            .as_ref()
+            .map(|config| stencil.resolve(config))
+            .transpose()?;
+        if let Some(config) = &config_file
+            && (config.trim().is_empty() || !Path::new(config).is_absolute())
+        {
+            bail!("download `{url}`: `config_file` must be an absolute path");
+        }
         let sha256 = d.sha256.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        let sha512 = d.sha512.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        if let Some(sha) = &sha512
+            && sha.trim().is_empty()
+        {
+            bail!("download `{url}`: `sha512` must not be empty");
+        }
         refs.insert(format!("download[{i}].dest"), dest.clone());
         if let Some(name) = &d.name {
             refs.insert(format!("download.{name}.dest"), dest.clone());
@@ -1222,7 +1290,12 @@ pub fn parse(content: &str) -> Result<Manifest> {
             name: d.name.clone(),
             url,
             dest,
+            headers,
+            config_file,
+            retries: d.retries,
+            retry_delay: d.retry_delay,
             sha256,
+            sha512,
         });
     }
 
@@ -2223,19 +2296,31 @@ impl Manifest {
 
     /// Build the items for the download module: one map of placeholder fields
     /// per `[[download]]` entry, with references already resolved at parse time.
-    pub fn download_items(&self) -> Vec<BTreeMap<String, String>> {
-        self.downloads
-            .iter()
-            .map(|d| {
-                let mut item = BTreeMap::new();
-                item.insert("url".to_string(), d.url.clone());
-                item.insert("dest".to_string(), d.dest.clone());
-                if let Some(sha) = &d.sha256 {
-                    item.insert("sha256".to_string(), sha.clone());
-                }
-                item
-            })
-            .collect()
+    pub fn download_items(&self) -> BTreeMap<String, Vec<BTreeMap<String, String>>> {
+        let mut groups: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
+        for d in &self.downloads {
+            let mut fetch = BTreeMap::new();
+            fetch.insert("url".to_string(), d.url.clone());
+            fetch.insert("dest".to_string(), d.dest.clone());
+            fetch.insert("curl_args".to_string(), d.curl_args());
+            groups.entry("fetch".to_string()).or_default().push(fetch);
+            if let Some(sha256) = &d.sha256 {
+                let mut verify = BTreeMap::new();
+                verify.insert("dest".to_string(), d.dest.clone());
+                verify.insert("sha256".to_string(), sha256.clone());
+                groups.entry("verify".to_string()).or_default().push(verify);
+            }
+            if let Some(sha512) = &d.sha512 {
+                let mut verify = BTreeMap::new();
+                verify.insert("dest".to_string(), d.dest.clone());
+                verify.insert("sha512".to_string(), sha512.clone());
+                groups
+                    .entry("verify-sha512".to_string())
+                    .or_default()
+                    .push(verify);
+            }
+        }
+        groups
     }
 
     /// Build the extract items grouped by contract verb (archive format):
@@ -2608,11 +2693,49 @@ dest = "@{variable.tmp}/a.sh"
 sha256 = "deadbeef"
 "#;
         let manifest = parse(content).unwrap();
-        let items = manifest.download_items();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0]["url"], "https://x");
-        assert_eq!(items[0]["dest"], "/tmp/a.sh");
-        assert_eq!(items[0]["sha256"], "deadbeef");
+        let groups = manifest.download_items();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups["fetch"][0]["url"], "https://x");
+        assert_eq!(groups["fetch"][0]["dest"], "/tmp/a.sh");
+        assert_eq!(groups["fetch"][0]["curl_args"], "");
+        assert_eq!(groups["verify"][0]["sha256"], "deadbeef");
+    }
+
+    #[test]
+    fn download_extensions_build_curl_args_and_sha512() {
+        let content = r#"
+[[download]]
+url = "https://x/f"
+dest = "/tmp/f"
+headers = ["X-Test: e2e"]
+config_file = "/root/curl.conf"
+retries = 3
+retry_delay = 1
+sha512 = "deadbeef"
+"#;
+        let manifest = parse(content).unwrap();
+        let groups = manifest.download_items();
+        let args = &groups["fetch"][0]["curl_args"];
+        assert!(args.contains("--retry 3 --retry-delay 1 --retry-connrefused"));
+        assert!(args.contains("-H \"X-Test: e2e\""));
+        assert!(args.contains("--config \"/root/curl.conf\""));
+        assert_eq!(groups["verify-sha512"][0]["sha512"], "deadbeef");
+    }
+
+    #[test]
+    fn rejects_invalid_download_extensions() {
+        for content in [
+            "[[download]]\nurl = \"https://x\"\ndest = \"/tmp/x\"\nheaders = [\"\"]\n",
+            "[[download]]\nurl = \"https://x\"\ndest = \"/tmp/x\"\nheaders = [\"X: a\\nb\"]\n",
+            "[[download]]\nurl = \"https://x\"\ndest = \"/tmp/x\"\nconfig_file = \"relative.conf\"\n",
+            "[[download]]\nurl = \"https://x\"\ndest = \"/tmp/x\"\nconfig_file = \"\"\n",
+            "[[download]]\nurl = \"https://x\"\ndest = \"/tmp/x\"\nsha512 = \"\"\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
     }
 
     #[test]
