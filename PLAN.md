@@ -17,8 +17,9 @@ argv is distribution-independent.
 - Rust CLI: `detect`, `check`, `plan`, `apply`; several manifests per command,
   a two-pass preflight, `--config` and `--distro`.
 - Manifest: packages (with per-distro overrides), users, download, extract, git,
-  file (copy/move/symlink/mkdir/remove/remove-dir, managed blocks, recursive
-  mode/owner), podman (network/secret/login/build/pull), quadlet (socket,
+  tls (root/leaf, SAN, renewal, trust, OpenSSL config), file (copy/move/symlink/
+  mkdir/remove/remove-dir, managed blocks, recursive mode/owner), podman
+  (network/secret/login/build/pull), quadlet (socket,
   container, per-entry network/secret/healthcheck/environment/exec/auto_update/
   working_dir, `state = "absent"`), systemd (verb map, `restart-if-changed`),
   firewalld (default and explicit zones, masquerade, forward), command (explicit
@@ -52,20 +53,17 @@ A root run, one config, several manifests, must be able to:
 8. uninstall in order: stop/disable, quadlet `absent` cleanup, then remove the
    account in a second manifest.
 
-Items 1, 2, 4, 5, 6 (via systemd), 7 and 8 are implemented and tested on Rocky.
-Item 3 still needs the TLS/CA generation step (the typed module or the official
-templates described below).
+Items 1 to 8 are implemented and tested on Rocky, including the TLS/CA
+generation, trust and leaf renewal.
 
 ## Remaining work
 
-### TLS / CA
+### TLS / CA — done
 
-Generate a root CA and a wildcard leaf, with SAN for the zone and `*.zone`,
-keys 0600, renewal of the leaf from the existing root, trust in the system
-store, and a reload of Traefik. A typed module is preferred; if it stays a
-command template, it must be official and documented. The certificates must be
-generated before `quadlet` (a separate manifest is the current workaround, as
-`[[command]]` runs after `quadlet` in the same manifest).
+A typed module generates the root CA and leaf, with SAN, 0600 keys, renewal,
+distribution trust and an optional OpenSSL config. The advanced cases
+(intermediate CA, HSM, CRL/OCSP) stay `[[command]]`; reloading the consumer is
+explicit (`restart`/`restart-if-changed`).
 
 ### restic
 
@@ -104,3 +102,5 @@ official templates.
   feature. Rich rules have no zone verb yet.
 - A local registry with a self-signed certificate needs its CA in the target's
   `~/.config/containers/certs.d`.
+- A TLS root is create-only; replacing it is a manual removal. A leaf renewal
+  does not reload the consumer by itself.
