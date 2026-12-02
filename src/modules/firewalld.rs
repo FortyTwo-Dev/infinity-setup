@@ -304,8 +304,12 @@ to_port = 8080
 
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(
-            cmd(&plan.steps[0]).command,
-            "firewall-cmd --permanent --add-rich-rule=rule family=ipv4 source address=10.0.0.0/8 accept"
+            cmd(&plan.steps[0]).argv,
+            vec![
+                "firewall-cmd",
+                "--permanent",
+                "--add-rich-rule=rule family=ipv4 source address=10.0.0.0/8 accept"
+            ]
         );
     }
 

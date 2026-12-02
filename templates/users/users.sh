@@ -40,17 +40,17 @@ usermod -g @{gid} @{name}
 # @verb: user-home
 # @description: Set a login home directory
 # @requires: sudo
-usermod -d @{home} -m @{name}
+usermod -d '@{home}' -m @{name}
 
 # @verb: user-chown
 # @description: Make the login own its home after a uid change
 # @requires: sudo
-chown -Rh -- @{name}: @{home}
+chown -Rh -- '@{name}:' '@{home}'
 
 # @verb: user-shell
 # @description: Set a login shell
 # @requires: sudo
-usermod -s @{shell} @{name}
+usermod -s '@{shell}' @{name}
 
 # @verb: user-groups
 # @description: Add supplementary groups
