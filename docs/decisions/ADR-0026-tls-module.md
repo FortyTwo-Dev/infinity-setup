@@ -42,6 +42,8 @@ option would become a copy of the openssl CLI and still miss the exotic flows.
 | `key_bits` | RSA only, default 4096, at least 2048 | same |
 | `config` | optional OpenSSL config, absolute | same |
 | `trust` | optional, install the root | forbidden |
+| `owner` | forbidden (the root key stays root-owned) | optional `user[:group]` for the leaf key |
+| `restart` | optional units to restart after a write | same |
 
 Strings resolve `@{...}`; empty names, relative paths, empty SANs, a leaf
 without a CA/SAN, `renew_days >= days`, `trust` on a leaf and unknown fields
@@ -54,7 +56,9 @@ are parse errors.
   `keyUsage=critical,keyCertSign,cRLSign` (unless a `config` supplies the
   extensions), `chmod 644`. The key and the certificate are guarded by
   `test -s <cert>`: a root is created once and never overwritten silently.
-- Leaf: `openssl genrsa`, `chmod 600`, `openssl req -new` with
+- Leaf: `openssl genrsa`, `chmod 600`, an optional `chown -- <owner>` (the key
+  stays 0600, so a rootless consumer such as Traefik can read it),
+  `openssl req -new` with
   `-addext subjectAltName=<san joined>`, then `openssl x509 -req` with
   `-CA <ca>.crt`, `-CAkey <ca>.key`, `-CAcreateserial`, `-days`,
   `-copy_extensions copy` (OpenSSL 3), and `chmod 644`. The generation steps are
@@ -81,9 +85,16 @@ identity; the trust steps use sudo. Certificates are host-owned, not target
 files; a rootless Traefik mounts them. No key or secret enters the plan, the
 argv or the logs: only paths.
 
-**5. Reload and advanced flows.** The module does not reload a service; after a
-renewal the app manifest uses `[systemd] restart` or `restart-if-changed`
-explicitly. An intermediate CA, HSM, CRL/OCSP or a non-standard chain stays a
+**5. Reload.** A certificate write is a `PlanStep::Changed`: it sets the
+runner's changed flag only when the step actually ran (a valid leaf skips it).
+`restart = ["traefik.service"]` appends an `IfChanged` restart step after the
+entry, so the consumer restarts exactly when the certificate was created or
+renewed. The restart runs in the target user's session when the manifest targets
+one, as the invoking user in rootless mode, and through `sudo` in rootful mode.
+The target's user manager is expected to be running (it is, for a rootless
+service); the module does not duplicate the systemd prelude.
+
+An intermediate CA, HSM, CRL/OCSP or a non-standard chain stays a
 `[[command]]` with explicit argv; the module does not try to model it.
 
 ## Consequences
@@ -92,7 +103,10 @@ explicitly. An intermediate CA, HSM, CRL/OCSP or a non-standard chain stays a
   keys are `0600` and certificates `0644`; a leaf renews only when needed; the
   SAN and chain are verified by the probe with the generated CA; the standard
   path is typed while `config` and `[[command]]` keep the advanced cases open.
-- **Negative**: the root is create-only (replacing it is a manual removal);
+- **Negative**: the root is create-only (replacing it is a manual removal); a
+  leaf `owner` is a host account name the operator must create; a restart runs
+  only when the certificate was written in the same apply, and the target user
+  manager must already be up;
   a root `config` must define its own CA extensions; the module does not manage
   CRL/OCSP/intermediate chains; trust refreshes on every apply; reloading the
   consumer is explicit; OpenSSL 3 is required for `-copy_extensions copy`.
