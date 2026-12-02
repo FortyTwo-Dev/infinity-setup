@@ -121,7 +121,10 @@ commands:
 options:
   --config <path>             config file (default: $XDG_CONFIG_HOME/infinity-setup/config.toml,
                               then /etc/infinity-setup/config.toml, then built-in defaults)
-  --distro <id>               override the detected distro (plan/apply only)"
+  --distro <id>               override the detected distro (plan/apply/check)
+
+Manifests are validated together before apply changes anything; a later manifest
+may target an account an earlier one creates."
     );
 }
 

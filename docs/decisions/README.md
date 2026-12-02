@@ -17,13 +17,13 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0010](./ADR-0010-generic-verb-sections-firewalld.md) | Generic verb sections: `[firewalld]` as a verb map | Proposed |
 | [ADR-0011](./ADR-0011-generic-verb-sections-users.md) | Generic verb sections: `[users]` user management | Proposed |
 | [ADR-0012](./ADR-0012-target-user-rootless-units.md) | Target user for rootless quadlet and systemd units | Proposed |
-| [ADR-0013](./ADR-0013-reliable-argv.md) | Reliable argv tokenization for template commands | Proposed |
-| [ADR-0014](./ADR-0014-step-guards.md) | Step guards, idempotent writes and explicit unit modes | Proposed |
-| [ADR-0015](./ADR-0015-target-overrides.md) | Per-manifest target and user-mode overrides | Proposed |
-| [ADR-0016](./ADR-0016-file-lifecycle.md) | File lifecycle and unit cleanup | Proposed |
-| [ADR-0017](./ADR-0017-strict-probe.md) | Strict probe module | Proposed |
-| [ADR-0018](./ADR-0018-command-module.md) | Constrained command module | Proposed |
-| [ADR-0019](./ADR-0019-git-module.md) | Git module | Proposed |
+| [ADR-0013](./ADR-0013-reliable-argv.md) | Reliable argv tokenization for template commands | Accepted |
+| [ADR-0014](./ADR-0014-step-guards.md) | Step guards, idempotent writes and explicit unit modes | Accepted |
+| [ADR-0015](./ADR-0015-target-overrides.md) | Per-manifest target and user-mode overrides | Accepted |
+| [ADR-0016](./ADR-0016-file-lifecycle.md) | File lifecycle and unit cleanup | Accepted |
+| [ADR-0017](./ADR-0017-strict-probe.md) | Strict probe module | Accepted |
+| [ADR-0018](./ADR-0018-command-module.md) | Constrained command module | Accepted |
+| [ADR-0019](./ADR-0019-git-module.md) | Git module | Accepted |
 | [ADR-0020](./ADR-0020-two-pass-preflight.md) | Two-pass preflight for multiple manifests | Proposed |
 | [ADR-0021](./ADR-0021-podman-module.md) | Podman storage and registry operations | Proposed |
 | [ADR-0022](./ADR-0022-quadlet-fields.md) | Per-entry quadlet container fields | Proposed |

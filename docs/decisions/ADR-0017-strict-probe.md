@@ -1,15 +1,15 @@
 # ADR-0017 : Strict probe module
 
-- **Status** : `proposed`
+- **Status** : `accepted`
 - **Date** : 2026-12-02
 
 ## Validation
 
 | Field        | Value |
 |--------------|-------|
-| Validated    | no    |
-| Validated by | -     |
-| Validated on | -     |
+| Validated    | yes   |
+| Validated by | project owner |
+| Validated on | 2026-12-02 |
 
 ## Context
 

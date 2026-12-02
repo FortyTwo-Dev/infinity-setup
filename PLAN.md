@@ -1,114 +1,106 @@
-# Plan — v1
+# Plan — v1 and the real deployment
 
-Roadmap and notes for the first stable version. This is a living document; it
-complements the ADRs in `docs/decisions/` (which record *why* decisions were
-made) by recording *what* remains to be built.
+Roadmap and notes for the first stable version and for the Rocky Linux 10
+deployment it must support. This is a living document; it complements the ADRs
+in `docs/decisions/` (which record *why*) by recording *what* remains.
 
 ## Vision
 
 A Rust CLI that automates the installation and configuration of Linux machines
-(desktop and server) across distributions, by orchestrating many small,
-single-purpose bash scripts instead of one large setup script.
+(desktop and server) across distributions, driven by a declarative `.isetup`
+manifest. Modules translate the manifest into concrete argv steps; the commands
+live in `templates/` (contract + per-distro scripts) or in the module when the
+argv is distribution-independent.
 
-Each script carries prefixed annotations (`# @key: value`) that tell the
-program what to display, which module handles it, and which distribution it
-targets. Over time, modules become a reusable engine driven by a declarative
-file of our own, rather than raw scripts.
+## Current state
 
-## Current state (PoC)
+- Rust CLI: `detect`, `check`, `plan`, `apply`; several manifests per command,
+  a two-pass preflight, `--config` and `--distro`.
+- Manifest: packages (with per-distro overrides), users, download, extract, git,
+  file (copy/move/symlink/mkdir/remove/remove-dir, managed blocks, recursive
+  mode/owner), podman (network/secret/login/build/pull), quadlet (socket,
+  container, per-entry network/secret/healthcheck/environment/exec/auto_update/
+  working_dir, `state = "absent"`), systemd (verb map, `restart-if-changed`),
+  firewalld (default and explicit zones, masquerade, forward), command (explicit
+  argv, guards), probe (systemd/tcp/http/tls/dns/firewall/container, retries,
+  internal CA, certificate expiry), cleanup.
+- Target mode: `target_user` / `user_mode` per manifest, rootless target session
+  with `runuser`, HOME, XDG/DBUS and the registry auth file; rootful uses sudo.
+- Reliability: argv tokenizer, `creates`/`unless` guards, write-if-changed,
+  0644/0755 modes, idempotent probes, digest-pinned pulls, secret stdin,
+  two-pass preflight, restart only after a changed write.
+- Tests: unit tests per module and feature; e2e scripts run in QEMU VMs for
+  fedora, rocky, ubuntu, debian and arch (`scripts/vm-test.sh`). The Rocky 10
+  suite covers file, command, git, download, extract, users, systemd, probe,
+  quadlet, firewalld, preflight, podman and target-user.
+- ADRs 0013–0019 are accepted; 0020–0025 are implemented and await validation.
 
-- CLI with two commands: `list` and `run <script>`.
-- Annotation parser (`src/annotation.rs`) for `# @key: value`.
-- Catalog discovery (`src/catalog.rs`) over `scripts/*.sh`.
-- One module (`packages`) behind the `Module` trait, sharing execution via
-  `modules::execute()`.
-- Approach A: scripts are executed as-is; annotations are metadata only.
-- Multi-distro is "accepted" per distro (`supports()`), with one script per
-  distribution.
+## Deploy-ready definition
 
-## v1 goals
+A root run, one config, several manifests, must be able to:
 
-1. **Solidify the annotation format** — freeze the key set, document edge cases,
-   and add the keys we will actually need (see below).
-2. **Grow the module set** — at least `packages`, `download`, and `config`.
-3. **Introduce the declarative file (approach B)** — a project manifest that
-   drives modules in the background, the "surcouche" discussed early on.
-4. **Robust CLI** — proper argument parsing, help, error messages, and a
-   sensible UX (prompts/confirmation before destructive steps).
-5. **Release workflow** — first `develop` → `main` stable cut, tagged `v1.0.0`.
+1. create `appmgr` (system, nologin, locked, subuid/subgid, linger);
+2. create the podman `services` network, the secrets, build BIND and log in to
+   the registry in `appmgr`'s session;
+3. generate the CA and the wildcard, deploy BIND/Traefik/registry/apps as
+   rootless targeted units;
+4. open the host ports in the right firewalld zone;
+5. verify with probes (service, port, HTTP/TLS, DNS, firewall, container) with
+   retries;
+6. survive a reboot;
+7. fail without a half-applied state when a later manifest is invalid;
+8. uninstall in order: stop/disable, quadlet `absent` cleanup, then remove the
+   account in a second manifest.
 
-## Detailed work items
+Items 1, 2, 4, 5, 6 (via systemd), 7 and 8 are implemented and tested on Rocky.
+Item 3 still needs the TLS/CA generation step (the typed module or the official
+templates described below).
 
-### 1. Annotation format
+## Remaining work
 
-- Freeze the recognized keys and their semantics (see ADR-0001).
-- Candidate new keys:
-  - `@id` — stable identifier, decoupled from the file name.
-  - `@depends` — ordering/dependency between scripts.
-  - `@interactive` — flag for prompts.
-  - `@arch` — architecture constraint (optional, later).
-- Decide how multiple values and lists are represented consistently.
-- Add validation with clear, actionable error messages (a script with a missing
-  `@module` or `@description` should fail loudly, not silently).
+### TLS / CA
 
-### 2. Modules
+Generate a root CA and a wildcard leaf, with SAN for the zone and `*.zone`,
+keys 0600, renewal of the leaf from the existing root, trust in the system
+store, and a reload of Traefik. A typed module is preferred; if it stays a
+command template, it must be official and documented. The certificates must be
+generated before `quadlet` (a separate manifest is the current workaround, as
+`[[command]]` runs after `quadlet` in the same manifest).
 
-Each module implements the `Module` trait. Candidates for v1:
+### restic
 
-- **packages** — install/update/remove via the distro package manager. Move
-  toward translating a generic action (e.g. `install: git curl`) into the right
-  manager (`dnf`, `apt`, `pacman`) once approach B lands.
-- **download** — fetch files (`curl`/`wget`), checksums, extract archives.
-- **config** — write/copy configuration files, manage dotfiles, symlinks.
-- (later) **systemd**, **git**, **shell**, **user** — grouped by responsibility.
+Init, backup, forget/prune, check, restore; repository and password from files,
+never in the plan; retention; a systemd timer; a restore test. Typed module or
+official templates.
 
-Suggestion: keep one module = one responsibility (see `docs/conventions.md`),
-and put shared helpers in the module layer, not duplicated per module.
+### Extensions
 
-### 3. Declarative file (approach B)
+- packages: EPEL/CRB/COPR/PPA repositories, pinned versions, groupinstall, hold,
+  local RPM.
+- extract: 7z and other formats.
+- download: auth/headers (secrets from files), retries, checksums other than
+  sha256.
+- git: credentials, submodules, shallow clone — only if needed.
 
-- A project manifest (e.g. `setup.toml`) that references modules and their
-  parameters, replacing raw per-distro scripts.
-- The module translates declarations into concrete commands per distribution.
-- This is the real payoff of the module engine; schedule it after the module
-  set is stable.
+### Documentation and release
 
-### 4. CLI
+- README and `--help` kept in sync with every section and multi-manifest order.
+- Uninstall order, `command`/`git` target limitation, restart-if-changed scope,
+  podman login order documented.
+- Accept or correct ADRs 0020–0025.
+- `develop` → `main`, tag `v1.0.0`, after the deploy-ready definition holds.
 
-- Migrate from `std::env::args` to `clap` (derive) once commands multiply —
-  validate the dependency with the user first (see `AGENTS.md`).
-- Commands to consider:
-  - `list` — with filtering by distro/module.
-  - `run <script|target>` — script name first, then declarative targets.
-  - `init` — scaffold a new annotated script or manifest.
-  - `check` — validate annotations without running.
-- Confirmation/prompt before potentially destructive operations.
+## Known limitations
 
-### 5. Release
-
-- Follow `docs/git-workflow.md`: merge `develop` into `main`, tag `v1.0.0`.
-- Ensure CI (build, fmt, clippy, test) is green before release.
-
-## Suggestions (open questions)
-
-- **Script ordering**: introduce an execution order / dependency concept
-  (`@depends` or manifest order) so a full machine setup can run top-to-bottom.
-- **Output style**: add color/status markers (`colored`) for a friendlier UX —
-  validate dependency before adding.
-- **Dry-run mode**: `--dry-run` that prints what would run without executing.
-- **Config layering**: allow `requires` (sudo, network, reboot) to gate or warn
-  before running a script.
-- **Testing strategy**: keep modules thin and testable; extract process
-  execution so the core can be tested without a real system (see
-  `docs/testing.md`).
-- **Distribution coverage**: start with `fedora`, then `debian`/`ubuntu`, then
-  `arch`; add `opensuse`/`alpine` as the module engine matures.
-- **Idempotency**: prefer scripts that are safe to re-run.
-
-## Definition of done for v1
-
-- A manifest-driven setup can run a multi-step, multi-module configuration on
-  at least one distribution end to end.
-- `list`, `run`, and `init` (or `check`) are usable with helpful errors.
-- Docs, ADRs, and tests reflect the final behavior.
-- `develop` → `main` tagged `v1.0.0` with CI green.
+- `[[command]]` and `[[git]]` run as the invoking identity, not in a
+  `target_user` session.
+- `plan a b` cannot resolve a target that `a` creates (validation uses a
+  synthetic target; use `check a b` or apply).
+- `restart-if-changed` is global to the apply and tracks file/quadlet writes,
+  not command side effects.
+- podman login is an early step: the registry must be running from an earlier
+  manifest (`apply registry.isetup apps.isetup`).
+- The firewalld zones are explicit verbs; a custom zone is a command or a future
+  feature. Rich rules have no zone verb yet.
+- A local registry with a self-signed certificate needs its CA in the target's
+  `~/.config/containers/certs.d`.
