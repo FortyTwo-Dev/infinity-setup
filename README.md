@@ -56,13 +56,13 @@ Add `--distro <id>` to `plan`/`apply` to override the detected distribution.
 `vms/` (git-ignored); nothing is installed on the host.
 
 ```bash
-scripts/vm-test.sh up fedora      # download image, boot VM, copy payload (ports: fedora 2222, ubuntu 2223, debian 2224, arch 2225)
+scripts/vm-test.sh up fedora      # download image, boot VM, copy payload (ports: fedora 2222, ubuntu 2223, debian 2224, arch 2225, rocky 2226)
 scripts/vm-test.sh test fedora    # detect + plan + apply inside the VM
 scripts/vm-test.sh ssh fedora     # open a shell in the VM
 scripts/vm-test.sh down fedora    # stop the VM
 scripts/vm-test.sh status         # list running VMs
 ```
 
-Supported distros: `fedora`, `ubuntu`, `debian`, `arch`.
+Supported distros: `fedora`, `rocky`, `ubuntu`, `debian`, `arch`.
 
 Read `AGENTS.md` before contributing.

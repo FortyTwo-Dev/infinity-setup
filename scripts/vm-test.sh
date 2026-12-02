@@ -9,9 +9,10 @@
 #   scripts/vm-test.sh down <distro>    # stop the VM
 #   scripts/vm-test.sh status           # list running VMs
 #
-# Distros: fedora, ubuntu, debian, arch
+# Distros: fedora, rocky, ubuntu, debian, arch
 # Base images, VM disks, seeds and keys live in vms/ (git-ignored).
-# One SSH port per distro: fedora 2222, ubuntu 2223, debian 2224, arch 2225.
+# One SSH port per distro: fedora 2222, ubuntu 2223, debian 2224, arch 2225,
+# rocky 2226.
 
 set -euo pipefail
 
@@ -31,6 +32,10 @@ config() {
       BASE_URL="https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2"
       BASE_NAME="Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2"; BASE_FMT=qcow2
       USER_NAME=fedora; PORT=2222 ;;
+    rocky)
+      BASE_URL="https://download.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2"
+      BASE_NAME="Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2"; BASE_FMT=qcow2
+      USER_NAME=rocky; PORT=2226 ;;
     ubuntu)
       BASE_URL="https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img"
       BASE_NAME="ubuntu-24.04-server-cloudimg-amd64.img"; BASE_FMT=raw
@@ -139,7 +144,7 @@ vm_e2e() {
   fi
   local base
   base="$(basename "$script")"
-  scp_vm "$ROOT/$script" "$USER_NAME@localhost:~/"
+  scp_vm "$ROOT/$script" "$ROOT/tests/vm/lib.sh" "$USER_NAME@localhost:~/"
   ssh_vm "chmod +x ~/$base && bash ~/$base"
 }
 
@@ -152,7 +157,7 @@ vm_down() {
 }
 
 vm_status() {
-  for d in fedora ubuntu debian arch; do
+  for d in fedora rocky ubuntu debian arch; do
     if pgrep -f "file=$d.qcow2" > /dev/null; then echo "$d: running"; else echo "$d: stopped"; fi
   done
 }

@@ -11,6 +11,11 @@ set -euo pipefail
 WORK=/tmp/isetup-e2e-extract
 BIN="$HOME/infinity-setup"
 
+source "$(dirname "$0")/lib.sh"
+ensure_cmd python3
+ensure_cmd curl
+ensure_cmd tar
+
 rm -rf "$WORK"
 mkdir -p "$WORK/payload"
 
@@ -20,7 +25,7 @@ tar -czf "$WORK/payload.tar.gz" -C "$WORK/payload" hello.txt
 SHA=$(sha256sum "$WORK/payload.tar.gz" | cut -d' ' -f1)
 
 # Serve it over HTTP on localhost.
-(cd "$WORK" && python3 -m http.server 8766 >/dev/null 2>&1 & echo $! > "$WORK/http.pid")
+(cd "$WORK" && python3 -m http.server 8766 --bind 127.0.0.1 >/dev/null 2>&1 & echo $! > "$WORK/http.pid")
 sleep 1
 trap 'kill "$(cat "$WORK/http.pid")" 2>/dev/null || true' EXIT
 

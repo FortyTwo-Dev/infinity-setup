@@ -14,6 +14,9 @@ set -euo pipefail
 WORK=/tmp/isetup-e2e-quadlet
 BIN="$HOME/infinity-setup"
 
+source "$(dirname "$0")/lib.sh"
+ensure_cmd podman
+
 rm -rf "$WORK"
 mkdir -p "$WORK" "$HOME/templates/quadlet"
 
