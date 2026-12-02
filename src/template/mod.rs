@@ -1342,4 +1342,25 @@ mod tests {
             "[Unit]\nDescription=plain"
         );
     }
+
+    #[test]
+    fn every_shipped_contract_supports_rocky() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+        for module in [
+            "packages",
+            "download",
+            "extract",
+            "file",
+            "firewalld",
+            "quadlet",
+            "systemd",
+            "users",
+        ] {
+            let set = TemplateSet::load(&root.join(module)).unwrap();
+            assert!(
+                set.resolve_candidate("rocky").is_some(),
+                "contract {module} does not declare rocky"
+            );
+        }
+    }
 }

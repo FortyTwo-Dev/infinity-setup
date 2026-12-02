@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # e2e-firewalld.sh — end-to-end test of the firewalld module, executed INSIDE
-# the VM (not on the host). Run on fedora (firewalld preinstalled). Applies a
+# the VM (not on the host). Run on fedora or rocky (firewalld installed here). Applies a
 # generated .isetup with an add-port entry plus [[firewalld.forward]] entries
 # (the traefik case: 443 tcp+udp -> 8443, 80 tcp -> 8080) and reload = true,
 # then asserts the runtime firewall lists the port and the forward ports.
@@ -14,13 +14,13 @@ set -euo pipefail
 WORK=/tmp/isetup-e2e-firewalld
 BIN="$HOME/infinity-setup"
 
+source "$(dirname "$0")/lib.sh"
+
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-# firewalld is not on the Fedora cloud image: install and start it.
-if ! command -v firewall-cmd >/dev/null 2>&1; then
-  sudo dnf install -y firewalld >/dev/null
-fi
+# firewalld is not on every cloud image: install and start it.
+ensure_cmd firewall-cmd firewalld
 sudo systemctl enable --now firewalld >/dev/null 2>&1 || sudo systemctl start firewalld >/dev/null 2>&1 || true
 sudo firewall-cmd --state >/dev/null
 

@@ -8,6 +8,12 @@ template = "firewalld.sh"
 detect = ["fedora"]
 
 [[distros]]
+id = "rocky"
+manager = "firewalld"
+template = "firewalld.sh"
+detect = ["rocky"]
+
+[[distros]]
 id = "debian"
 manager = "firewalld"
 template = "firewalld.sh"

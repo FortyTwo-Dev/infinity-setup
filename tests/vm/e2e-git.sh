@@ -11,14 +11,14 @@ set -euo pipefail
 
 WORK=/tmp/isetup-e2e-git
 BIN="$HOME/infinity-setup"
+
+source "$(dirname "$0")/lib.sh"
 SRC="$WORK/src/repo"
 
 sudo rm -rf "$WORK"
 mkdir -p "$WORK/src"
 
-if ! command -v git >/dev/null 2>&1; then
-  sudo dnf install -y git >/dev/null
-fi
+ensure_cmd git
 
 git init -q "$SRC"
 git -C "$SRC" config user.email e2e@example.com

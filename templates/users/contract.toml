@@ -8,6 +8,12 @@ template = "users.sh"
 detect = ["fedora"]
 
 [[distros]]
+id = "rocky"
+manager = "shadow-utils"
+template = "users.sh"
+detect = ["rocky"]
+
+[[distros]]
 id = "debian"
 manager = "shadow-utils"
 template = "users.sh"

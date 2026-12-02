@@ -11,6 +11,10 @@ set -euo pipefail
 
 WORK=/tmp/isetup-e2e-probe
 BIN="$HOME/infinity-setup"
+
+source "$(dirname "$0")/lib.sh"
+ensure_cmd python3
+ensure_cmd curl
 HTTP_PORT=18790
 SOCKET_PORT=18791
 
@@ -50,7 +54,7 @@ systemctl --user stop probeapp.service probeapp.socket >/dev/null 2>&1 || true
 systemctl --user reset-failed probeapp.service probeapp.socket >/dev/null 2>&1 || true
 systemctl --user start probeapp.socket
 
-(cd "$WORK/www" && python3 -m http.server "$HTTP_PORT" >/dev/null 2>&1 & echo $! > "$WORK/http.pid")
+(cd "$WORK/www" && python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 >/dev/null 2>&1 & echo $! > "$WORK/http.pid")
 for _ in $(seq 1 50); do
   curl --silent --fail "http://127.0.0.1:$HTTP_PORT/health" >/dev/null 2>&1 && break
   sleep 0.1

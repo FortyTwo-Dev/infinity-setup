@@ -8,6 +8,12 @@ template = "system.sh"
 detect = ["fedora"]
 
 [[distros]]
+id = "rocky"
+manager = "systemd"
+template = "system.sh"
+detect = ["rocky"]
+
+[[distros]]
 id = "debian"
 manager = "systemd"
 template = "system.sh"
