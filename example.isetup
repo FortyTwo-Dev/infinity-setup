@@ -167,6 +167,19 @@ mode = "755"
 # proto = "tcp"   # or "udp"
 # to_port = 8443
 
+# One-off commands with an explicit argv (never a shell string), run after
+# firewalld and before the probes. `creates` skips when the path exists;
+# `unless` skips when its argv exits 0. `sudo` runs the command through sudo.
+# [[command]]
+# description = "Reload nginx"
+# argv = ["systemctl", "reload", "nginx"]
+# sudo = true
+#
+# [[command]]
+# description = "Initialize the application database"
+# argv = ["/opt/app/bin/migrate"]
+# unless = ["test", "-f", "/var/lib/app/.migrated"]
+
 # Strict verifications, run after firewalld and before the cleanup: a failing
 # probe stops the apply and names itself (unlike the informational status verbs
 # above, which accept the "not found" exit codes).
