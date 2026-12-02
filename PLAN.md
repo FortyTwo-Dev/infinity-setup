@@ -78,8 +78,8 @@ operator command, tested by the e2e.
 - packages: pinned versions, groupinstall, hold, local RPM (repositories are
   done, ADR-0028).
 - extract: other formats beyond tar/zip/7z.
-- download: auth/headers (secrets from files), retries, checksums other than
-  sha256.
+- download: other checksum algorithms and a typed auth option beyond the curl
+  config file.
 - git: credentials, submodules, shallow clone — only if needed.
 
 ### Documentation and release

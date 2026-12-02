@@ -73,7 +73,11 @@ tmp_dir = "/tmp/isetup"
 name = "rustup"
 url = "https://sh.rustup.rs"
 dest = "@{variable.tmp_dir}/rustup.sh"
-# sha256 = "..."  # optional integrity check
+# sha256 = "..."  # optional integrity check; sha512 is also accepted
+# headers = ["X-Artifact: rustup"]        # non-secret headers only
+# config_file = "/root/curl.conf"         # curl --config: credentials, content never in the plan
+# retries = 3
+# retry_delay = 2
 
 # Archives to extract. `source` may reference @{download.<name>.dest};
 # `format` is optional (auto-detected from the source extension).
