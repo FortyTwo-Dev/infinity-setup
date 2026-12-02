@@ -98,4 +98,63 @@ EOF
 grep -q 'Write file content (unchanged' "$WORK/write-second.log" ||
   { echo "the second write was not reported as unchanged" >&2; exit 1; }
 test -f "$WORK/out/written.txt"
+
+# Managed block: appended, then replaced, the surrounding lines preserved.
+printf '127.0.0.1 localhost\n' > "$WORK/out/block.txt"
+cat > "$WORK/block-test.isetup" <<EOF
+[[file]]
+dest = "$WORK/out/block.txt"
+managed_block = "apps"
+content = "10.0.0.5 traefik"
+EOF
+"$BIN" apply "$WORK/block-test.isetup"
+grep -q '127.0.0.1 localhost' "$WORK/out/block.txt"
+grep -q '# BEGIN infinity-setup:apps' "$WORK/out/block.txt"
+grep -q '10.0.0.5 traefik' "$WORK/out/block.txt"
+
+cat > "$WORK/block-test.isetup" <<EOF
+[[file]]
+dest = "$WORK/out/block.txt"
+managed_block = "apps"
+content = "10.0.0.6 traefik"
+EOF
+"$BIN" apply "$WORK/block-test.isetup"
+grep -q '10.0.0.6 traefik' "$WORK/out/block.txt"
+! grep -q '10.0.0.5' "$WORK/out/block.txt"
+grep -q '127.0.0.1 localhost' "$WORK/out/block.txt"
+
+# Remove a file, then remove it again (idempotent).
+cat > "$WORK/remove-test.isetup" <<EOF
+[[file]]
+op = "remove"
+dest = "$WORK/out/written.txt"
+EOF
+"$BIN" apply "$WORK/remove-test.isetup"
+test ! -e "$WORK/out/written.txt"
+"$BIN" apply "$WORK/remove-test.isetup"
+
+# Remove a directory recursively.
+mkdir -p "$WORK/out/gone/sub"
+echo x > "$WORK/out/gone/sub/file"
+cat > "$WORK/remove-dir-test.isetup" <<EOF
+[[file]]
+op = "remove-dir"
+dest = "$WORK/out/gone"
+EOF
+"$BIN" apply "$WORK/remove-dir-test.isetup"
+test ! -e "$WORK/out/gone"
+
+# Recursive mode on an existing tree.
+mkdir -p "$WORK/out/tree/sub"
+echo x > "$WORK/out/tree/sub/file"
+cat > "$WORK/recursive-test.isetup" <<EOF
+[[file]]
+op = "mkdir"
+dest = "$WORK/out/tree"
+mode = "700"
+recursive = true
+EOF
+"$BIN" apply "$WORK/recursive-test.isetup"
+[ "$(stat -c %a "$WORK/out/tree/sub")" = "700" ]
+[ "$(stat -c %a "$WORK/out/tree/sub/file")" = "700" ]
 echo "E2E_FILE_OK"

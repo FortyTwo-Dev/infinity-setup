@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, anyhow};
 
 use crate::config::Config;
-use crate::manifest::{Manifest, QuadletDirs};
+use crate::manifest::{Manifest, QuadletDirs, QuadletState};
 use crate::plan::Plan;
 use crate::template::{TemplateSet, VerbValue};
 
@@ -31,6 +31,15 @@ impl Module for QuadletModule {
         if manifest.quadlets.is_empty() {
             return Ok(Plan::default());
         }
+        // Absent entries are removed by the cleanup module, after systemd stops
+        // the unit; the quadlet module only deploys present entries.
+        if !manifest
+            .quadlets
+            .iter()
+            .any(|entry| entry.state == QuadletState::Present)
+        {
+            return Ok(Plan::default());
+        }
         // ADR-0012: with target_user, the units are root-owned system paths
         // read by another account's rootless manager; without it, the invoking
         // user is the target, as before.
@@ -53,6 +62,9 @@ impl Module for QuadletModule {
         // always, the `socket` verb only when socket activation is declared.
         let mut steps = Vec::new();
         for entry in &manifest.quadlets {
+            if entry.state == QuadletState::Absent {
+                continue;
+            }
             let mut item = entry.item(&dirs);
             if target.is_some() {
                 // Root-owned units must stay readable by the target's user
@@ -372,5 +384,15 @@ socket = ["8443/tcp"]
             write(&plan.steps[0]).dest,
             "/etc/containers/systemd/app.container"
         );
+    }
+
+    #[test]
+    fn an_absent_entry_is_left_to_the_cleanup() {
+        let module = QuadletModule;
+        let manifest = manifest_with("[[quadlet]]\nname = \"app\"\nstate = \"absent\"\n");
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        assert!(plan.is_empty());
     }
 }

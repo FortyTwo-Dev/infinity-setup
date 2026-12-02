@@ -104,6 +104,39 @@ mode = "755"
 # """
 # mode = "640"
 
+# Managed block: only the marked block of an existing file is replaced, the
+# rest is preserved (e.g. /etc/hosts, authorized_keys). `content` is the body.
+# [[file]]
+# dest = "/etc/hosts"
+# managed_block = "apps"
+# content = "10.0.0.5 traefik.internal"
+
+# Remove a file (`remove`, idempotent) or a directory tree (`remove-dir`,
+# destructive). `remove-dir` is a separate explicit op.
+# [[file]]
+# op = "remove"
+# dest = "@{variable.tmp_dir}/old.bin"
+
+# Recursive mode/owner on a directory entry.
+# [[file]]
+# op = "mkdir"
+# dest = "@{variable.apps_dir}"
+# mode = "750"
+# owner = "appmgr:appmgr"
+# recursive = true
+
+# Containerized services as quadlet units. `state = "present"` (default)
+# deploys; `state = "absent"` leaves the unit removal to the cleanup module,
+# after [systemd] stop/disable.
+# [[quadlet]]
+# name = "traefik"
+# template = "traefik.unit"
+# image = "docker.io/traefik:v3.4@sha256:..."
+# socket = ["80", "443"]
+#
+# Uninstall: [systemd] stop/disable, then [[quadlet]] state = "absent"; remove
+# the account in a second manifest (apply stop.isetup remove-user.isetup).
+
 # systemd units to reload/start/restart after the files above are in place.
 # Rootless (user_mode = true, default) drives `systemctl --user`; rootful
 # drives the system manager under sudo.

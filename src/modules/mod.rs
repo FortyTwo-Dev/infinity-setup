@@ -1,3 +1,4 @@
+pub mod cleanup;
 pub mod download;
 pub mod extract;
 pub mod file;

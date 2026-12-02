@@ -1,4 +1,5 @@
 use crate::modules::Module;
+use crate::modules::cleanup::CleanupModule;
 use crate::modules::download::DownloadModule;
 use crate::modules::extract::ExtractModule;
 use crate::modules::file::FileModule;
@@ -19,5 +20,6 @@ pub fn all_modules() -> Vec<Box<dyn Module>> {
         Box::new(QuadletModule),
         Box::new(SystemdModule),
         Box::new(FirewalldModule),
+        Box::new(CleanupModule),
     ]
 }
