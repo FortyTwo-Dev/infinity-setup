@@ -156,6 +156,8 @@ mode = "755"
 # san = ["DNS:*.atnasuite.internal", "DNS:atnasuite.internal"]
 # days = 825
 # renew_days = 30
+# owner = "appmgr:appmgr"   # leaf key readable by the rootless consumer
+# restart = ["traefik.service"]   # only when the certificate was written
 
 # Podman storage and registry operations, run in the target account's session
 # after [[file]] and before [[quadlet]]. Secrets are read from files and piped

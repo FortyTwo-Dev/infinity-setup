@@ -17,7 +17,9 @@ pub fn apply(plan: &Plan) -> Result<()> {
     let mut changed = false;
     for step in &plan.steps {
         match step {
-            PlanStep::Command(command) => run_step(command)?,
+            PlanStep::Command(command) => {
+                run_step(command)?;
+            }
             PlanStep::Write(write) => changed |= write_step(write)?,
             PlanStep::Probe(probe) => run_probe(probe)?,
             PlanStep::Stdin(stdin) => run_stdin_step(stdin)?,
@@ -30,6 +32,7 @@ pub fn apply(plan: &Plan) -> Result<()> {
                     println!("> {} (skipped: nothing changed)", step.description);
                 }
             }
+            PlanStep::Changed(step) => changed |= run_step(step)?,
         }
     }
     Ok(())
@@ -164,10 +167,10 @@ fn run_simple(description: &str, sudo: bool, args: &[&str]) -> Result<()> {
         sudo,
         allowed_exit_codes: vec![],
     };
-    run_step(&step)
+    run_step(&step).map(|_| ())
 }
 
-fn run_step(step: &Step) -> Result<()> {
+fn run_step(step: &Step) -> Result<bool> {
     if let Some(path) = &step.creates
         && path.exists()
     {
@@ -176,13 +179,13 @@ fn run_step(step: &Step) -> Result<()> {
             step.description,
             path.display()
         );
-        return Ok(());
+        return Ok(false);
     }
     if let Some(guard) = &step.unless
         && guard_succeeds(step.sudo, guard)?
     {
         println!("> {} (skipped: guard is satisfied)", step.description);
-        return Ok(());
+        return Ok(false);
     }
 
     println!("> {}", step.description);
@@ -192,7 +195,8 @@ fn run_step(step: &Step) -> Result<()> {
         .status()
         .with_context(|| format!("failed to execute `{}`", step.argv.join(" ")))?;
 
-    check(step, status.code())
+    check(step, status.code())?;
+    Ok(true)
 }
 
 /// Run a command step, retrying on failure. The step's own guards are evaluated
@@ -201,7 +205,7 @@ fn run_retry_step(retry: &RetryStep) -> Result<()> {
     let attempts = retry.retries.saturating_add(1);
     for attempt in 1..=attempts {
         match run_step(&retry.step) {
-            Ok(()) => return Ok(()),
+            Ok(_) => return Ok(()),
             Err(error) if attempt < attempts => {
                 println!(
                     "> {} (attempt {attempt}/{attempts} failed: {error:#}; retrying in {}s)",
@@ -705,6 +709,42 @@ mod tests {
         std::fs::remove_file(&marker).unwrap();
         apply(&plan).unwrap();
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn changed_step_marks_the_apply() {
+        let base = temp_dir("changed");
+        let marker = base.join("changed");
+        let after = base.join("after");
+        let plan = Plan {
+            steps: vec![
+                PlanStep::Changed(step(&format!("touch {}", marker.display()), None, None)),
+                PlanStep::IfChanged(step(&format!("touch {}", after.display()), None, None)),
+            ],
+        };
+        apply(&plan).unwrap();
+        assert!(marker.exists());
+        assert!(after.exists());
+    }
+
+    #[test]
+    fn a_skipped_changed_step_does_not_mark_the_apply() {
+        let base = temp_dir("changed-skip");
+        let marker = base.join("changed");
+        let after = base.join("after");
+        let plan = Plan {
+            steps: vec![
+                PlanStep::Changed(step(
+                    &format!("touch {}", marker.display()),
+                    None,
+                    Some(&["true"]),
+                )),
+                PlanStep::IfChanged(step(&format!("touch {}", after.display()), None, None)),
+            ],
+        };
+        apply(&plan).unwrap();
+        assert!(!marker.exists());
+        assert!(!after.exists());
     }
 
     #[test]

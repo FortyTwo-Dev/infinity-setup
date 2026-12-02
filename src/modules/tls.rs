@@ -17,7 +17,7 @@ impl Module for TlsModule {
         "tls"
     }
 
-    fn plan(&self, distro_id: &str, manifest: &Manifest, _config: &Config) -> Result<Plan> {
+    fn plan(&self, distro_id: &str, manifest: &Manifest, config: &Config) -> Result<Plan> {
         let mut steps = Vec::new();
         for entry in &manifest.tls {
             steps.push(step(
@@ -35,6 +35,9 @@ impl Module for TlsModule {
             match entry.kind {
                 TlsKind::Root => steps.extend(root_steps(entry, distro_id)?),
                 TlsKind::Leaf => steps.extend(leaf_steps(entry)),
+            }
+            if !entry.restart.is_empty() {
+                steps.extend(restart_steps(entry, config, manifest)?);
             }
         }
         Ok(Plan { steps })
@@ -63,12 +66,12 @@ fn root_steps(entry: &TlsEntry, distro_id: &str) -> Result<Vec<PlanStep>> {
             false,
             None,
         ),
-        step(
+        changed(step(
             format!("Write the root certificate {}", entry.name),
             root_request(entry, &key, &cert),
             false,
             Some(guard),
-        ),
+        )),
         step(
             format!("Make the root certificate readable {}", entry.name),
             chmod(&cert, "644"),
@@ -124,7 +127,7 @@ fn leaf_steps(entry: &TlsEntry) -> Vec<PlanStep> {
         cert.display().to_string(),
     ];
 
-    vec![
+    let mut steps = vec![
         step(
             format!("Generate the leaf key for {}", entry.name),
             keygen(entry, &key),
@@ -137,13 +140,28 @@ fn leaf_steps(entry: &TlsEntry) -> Vec<PlanStep> {
             false,
             None,
         ),
+    ];
+    if let Some(owner) = &entry.owner {
+        steps.push(step(
+            format!("Give the leaf key {} to {owner}", entry.name),
+            vec![
+                "chown".to_string(),
+                "--".to_string(),
+                owner.clone(),
+                key.display().to_string(),
+            ],
+            false,
+            None,
+        ));
+    }
+    steps.extend([
         step(
             format!("Create the certificate request for {}", entry.name),
             leaf_request(entry, &key, &csr),
             false,
             Some(guard.clone()),
         ),
-        step(
+        changed(step(
             format!("Issue the leaf certificate {} from {ca}", entry.name),
             vec![
                 "openssl".to_string(),
@@ -166,14 +184,56 @@ fn leaf_steps(entry: &TlsEntry) -> Vec<PlanStep> {
             ],
             false,
             Some(guard),
-        ),
+        )),
         step(
             format!("Make the leaf certificate readable {}", entry.name),
             chmod(&cert, "644"),
             false,
             None,
         ),
-    ]
+    ]);
+    steps
+}
+
+/// Mark a certificate write as a change, so `IfChanged`/`restart-if-changed`
+/// can react to it.
+fn changed(step: PlanStep) -> PlanStep {
+    match step {
+        PlanStep::Command(step) => PlanStep::Changed(step),
+        other => other,
+    }
+}
+
+/// Restart the consumer units only when this entry wrote a certificate. The
+/// session is the target user's when the manifest targets one, the invoking
+/// user's in rootless mode, and the system manager under sudo in rootful mode.
+fn restart_steps(entry: &TlsEntry, config: &Config, manifest: &Manifest) -> Result<Vec<PlanStep>> {
+    let target = config.target(manifest)?;
+    let mut argv = match &target {
+        Some(target) => target.runuser_prefix(),
+        None => Vec::new(),
+    };
+    argv.push("systemctl".to_string());
+    if target.is_some() || config.effective_user_mode(manifest) {
+        argv.push("--user".to_string());
+    }
+    argv.push("restart".to_string());
+    argv.extend(entry.restart.iter().cloned());
+    let sudo = target.is_none() && !config.effective_user_mode(manifest);
+    let restart = Step {
+        description: format!(
+            "Restart consumers after a certificate change for {}",
+            entry.name
+        ),
+        command: argv.join(" "),
+        argv,
+        shell: false,
+        creates: None,
+        unless: None,
+        sudo,
+        allowed_exit_codes: Vec::new(),
+    };
+    Ok(vec![PlanStep::IfChanged(restart)])
 }
 
 /// The private-key generation command, RSA or EC P-256.
@@ -312,6 +372,7 @@ fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::TargetUser;
 
     fn manifest_with(content: &str) -> Manifest {
         crate::manifest::parse(content).unwrap()
@@ -428,6 +489,111 @@ renew_days = 30
             issue.argv[issue.argv.iter().position(|a| a == "-CA").unwrap() + 1],
             "/etc/atna/tls/atna-root.crt"
         );
+    }
+
+    #[test]
+    fn a_leaf_key_can_be_owned_by_the_rootless_consumer() {
+        let content = r#"
+[[tls]]
+kind = "leaf"
+name = "web"
+dir = "/etc/atna/tls"
+ca = "atna-root"
+san = ["DNS:web.atnasuite.internal"]
+owner = "appmgr:appmgr"
+"#;
+        let plan = plan(content, "fedora");
+        assert_eq!(
+            cmd(&plan.steps[3]).argv,
+            vec!["chown", "--", "appmgr:appmgr", "/etc/atna/tls/web.key"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[2]).argv,
+            vec!["chmod", "600", "/etc/atna/tls/web.key"]
+        );
+    }
+
+    #[test]
+    fn a_leaf_restart_is_conditional() {
+        let content = r#"
+[[tls]]
+kind = "leaf"
+name = "web"
+dir = "/home/e2e/tls"
+ca = "atna-root"
+san = ["DNS:web.atnasuite.internal"]
+restart = ["traefik.service"]
+"#;
+        let plan = plan(content, "fedora");
+        // dir, key, chmod, request, (changed) issue, chmod, restart
+        assert!(plan.steps[4].as_changed().is_some());
+        let restart = plan.steps[6]
+            .as_if_changed()
+            .expect("the restart is conditional");
+        assert_eq!(
+            restart.argv,
+            vec!["systemctl", "--user", "restart", "traefik.service"]
+        );
+        assert!(!restart.sudo);
+    }
+
+    #[test]
+    fn a_restart_runs_in_the_target_session() {
+        let content = r#"
+[[tls]]
+kind = "leaf"
+name = "web"
+dir = "/home/appmgr/tls"
+ca = "atna-root"
+san = ["DNS:web.atnasuite.internal"]
+restart = ["traefik.service"]
+"#;
+        let config = Config {
+            resolved_target: Some(TargetUser {
+                name: "appmgr".to_string(),
+                uid: 4711,
+                home: "/home/appmgr".into(),
+            }),
+            ..Config::default()
+        };
+        let plan = TlsModule
+            .plan("fedora", &manifest_with(content), &config)
+            .unwrap();
+        let restart = plan.steps.last().unwrap().as_if_changed().unwrap();
+        assert_eq!(&restart.argv[..5], ["runuser", "-u", "appmgr", "--", "env"]);
+        assert!(restart.argv.ends_with(&[
+            "systemctl".to_string(),
+            "--user".to_string(),
+            "restart".to_string(),
+            "traefik.service".to_string()
+        ]));
+        assert!(!restart.sudo);
+    }
+
+    #[test]
+    fn a_rootful_restart_uses_sudo() {
+        let content = r#"
+[[tls]]
+kind = "leaf"
+name = "web"
+dir = "/etc/atna/tls"
+ca = "atna-root"
+san = ["DNS:web.atnasuite.internal"]
+restart = ["traefik.service"]
+"#;
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        let plan = TlsModule
+            .plan("fedora", &manifest_with(content), &config)
+            .unwrap();
+        let restart = plan.steps.last().unwrap().as_if_changed().unwrap();
+        assert_eq!(
+            restart.argv,
+            vec!["systemctl", "restart", "traefik.service"]
+        );
+        assert!(restart.sudo);
     }
 
     #[test]
