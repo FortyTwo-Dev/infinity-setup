@@ -126,6 +126,11 @@ pub struct TlsEntry {
     pub config: Option<String>,
     /// Install the root in the system trust store; root only.
     pub trust: bool,
+    /// Owner of the private leaf key, e.g. `appmgr:appmgr`; root only rejects
+    /// it. The key stays 0600, so a rootless consumer can read it.
+    pub owner: Option<String>,
+    /// Units to restart when this entry's certificate was written this apply.
+    pub restart: Vec<String>,
 }
 
 /// Podman storage and registry operations (ADR-0021): networks, secrets,
@@ -1006,6 +1011,9 @@ struct RawTls {
     config: Option<String>,
     #[serde(default)]
     trust: bool,
+    owner: Option<String>,
+    #[serde(default)]
+    restart: Vec<String>,
 }
 
 /// One raw value of a generic verb section (ADR-0009, ADR-0010): a boolean is
@@ -1491,8 +1499,36 @@ fn parse_tls(stencil: &Manifest, raw: &[RawTls]) -> Result<Vec<TlsEntry>> {
             {
                 bail!("tls `{name}`: `config` must be an absolute path");
             }
+            let owner = entry
+                .owner
+                .as_ref()
+                .map(|owner| stencil.resolve(owner))
+                .transpose()?;
+            if let Some(owner) = &owner
+                && (owner.trim().is_empty()
+                    || owner.starts_with('-')
+                    || owner.chars().any(|c| c.is_whitespace() || c.is_control()))
+            {
+                bail!("tls `{name}`: invalid `owner` `{owner}`");
+            }
+            let restart = entry
+                .restart
+                .iter()
+                .map(|unit| stencil.resolve(unit))
+                .collect::<Result<Vec<_>>>()?;
+            if restart
+                .iter()
+                .any(|unit| unit.trim().is_empty() || unit.starts_with('-'))
+            {
+                bail!("tls `{name}`: `restart` units must not be empty or start with `-`");
+            }
             match kind {
                 TlsKind::Root => {
+                    if owner.is_some() {
+                        bail!(
+                            "tls `{name}`: a root key must stay root-owned; `owner` is leaf-only"
+                        );
+                    }
                     if ca.is_some() {
                         bail!("tls `{name}`: a root must not set `ca`");
                     }
@@ -1540,6 +1576,8 @@ fn parse_tls(stencil: &Manifest, raw: &[RawTls]) -> Result<Vec<TlsEntry>> {
                 key_bits,
                 config,
                 trust: entry.trust,
+                owner,
+                restart,
             })
         })
         .collect()
@@ -3536,6 +3574,8 @@ key_type = "ec"
                 key_bits: 4096,
                 config: None,
                 trust: true,
+                owner: None,
+                restart: Vec::new(),
             }
         );
         assert_eq!(manifest.tls[1].kind, TlsKind::Leaf);
@@ -3564,6 +3604,9 @@ key_type = "ec"
             "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nkey_type = \"ec\"\nkey_bits = 2048\n",
             "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nconfig = \"relative.cnf\"\n",
             "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nbogus = 1\n",
+            "[[tls]]\nkind = \"root\"\nname = \"x\"\ndir = \"/etc/x\"\nowner = \"appmgr:appmgr\"\n",
+            "[[tls]]\nkind = \"leaf\"\nname = \"x\"\ndir = \"/etc/x\"\nca = \"ca\"\nsan = [\"DNS:x\"]\nowner = \"\"\n",
+            "[[tls]]\nkind = \"leaf\"\nname = \"x\"\ndir = \"/etc/x\"\nca = \"ca\"\nsan = [\"DNS:x\"]\nowner = \"-bad\"\n",
         ] {
             assert!(
                 crate::manifest::parse(content).is_err(),
