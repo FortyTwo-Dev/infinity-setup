@@ -105,6 +105,7 @@ operator command, tested by the e2e.
 - A local registry with a self-signed certificate needs its CA in the target's
   `~/.config/containers/certs.d`.
 - A TLS root is create-only; replacing it is a manual removal. A leaf renewal
-  reloads the consumer only through the explicit `restart` list.
+  reloads the consumer only through the explicit `restart` list, which requires
+  the unit to exist (first deploy: `[systemd] restart-if-changed`).
 - A restic backup runs on every apply; the timer units are rootful and are not
   removed by an absent entry.

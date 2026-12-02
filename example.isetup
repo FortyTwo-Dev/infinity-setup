@@ -167,7 +167,8 @@ mode = "755"
 # days = 825
 # renew_days = 30
 # owner = "appmgr:appmgr"   # leaf key readable by the rootless consumer
-# restart = ["traefik.service"]   # only when the certificate was written
+# restart = ["traefik.service"]   # renewal/TLS-only manifest: the unit must exist.
+#                                 # On a first deploy use [systemd] restart-if-changed.
 
 # Podman storage and registry operations, run in the target account's session
 # after [[file]] and before [[quadlet]]. Secrets are read from files and piped
