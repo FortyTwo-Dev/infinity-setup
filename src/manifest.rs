@@ -210,9 +210,11 @@ pub enum ProbeEntryKind {
     },
     FirewallPort {
         port: String,
+        zone: Option<String>,
     },
     FirewallService {
         service: String,
+        zone: Option<String>,
     },
     Container {
         name: String,
@@ -575,6 +577,11 @@ fn validate_item_fields(verb: &str, item: &BTreeMap<String, String>) -> Result<(
     {
         bail!("`{verb}` item field `proto` must be tcp or udp, got `{proto}`");
     }
+    if let Some(zone) = item.get("zone")
+        && zone.trim().is_empty()
+    {
+        bail!("`{verb}` item field `zone` must not be empty");
+    }
     Ok(())
 }
 
@@ -898,6 +905,7 @@ enum RawProbeKind {
     Firewall {
         port: Option<String>,
         service: Option<String>,
+        zone: Option<String>,
     },
     Container {
         name: String,
@@ -1258,24 +1266,39 @@ fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>>
                     }
                     ProbeEntryKind::Dns { name }
                 }
-                RawProbeKind::Firewall { port, service } => match (port, service) {
-                    (Some(port), None) => {
-                        let port = stencil.resolve(port)?;
-                        if port.is_empty() {
-                            bail!("firewall probe: `port` must not be empty");
-                        }
-                        ProbeEntryKind::FirewallPort { port }
+                RawProbeKind::Firewall {
+                    port,
+                    service,
+                    zone,
+                } => {
+                    let zone = zone
+                        .as_ref()
+                        .map(|zone| stencil.resolve(zone))
+                        .transpose()?;
+                    if let Some(zone) = &zone
+                        && zone.is_empty()
+                    {
+                        bail!("firewall probe: `zone` must not be empty");
                     }
-                    (None, Some(service)) => {
-                        let service = stencil.resolve(service)?;
-                        if service.is_empty() {
-                            bail!("firewall probe: `service` must not be empty");
+                    match (port, service) {
+                        (Some(port), None) => {
+                            let port = stencil.resolve(port)?;
+                            if port.is_empty() {
+                                bail!("firewall probe: `port` must not be empty");
+                            }
+                            ProbeEntryKind::FirewallPort { port, zone }
                         }
-                        ProbeEntryKind::FirewallService { service }
+                        (None, Some(service)) => {
+                            let service = stencil.resolve(service)?;
+                            if service.is_empty() {
+                                bail!("firewall probe: `service` must not be empty");
+                            }
+                            ProbeEntryKind::FirewallService { service, zone }
+                        }
+                        _ => bail!(
+                            "firewall probe: exactly one of `port` or `service` is required"
+                        ),
                     }
-                    _ => bail!(
-                        "firewall probe: exactly one of `port` or `service` is required"
-                    ),
                 },
                 RawProbeKind::Container { name } => {
                     let name = stencil.resolve(name)?;
@@ -3040,7 +3063,8 @@ name = "app"
             manifest.probes[4],
             ProbeEntry {
                 kind: ProbeEntryKind::FirewallPort {
-                    port: "9090/tcp".to_string()
+                    port: "9090/tcp".to_string(),
+                    zone: None,
                 },
                 retries: 5,
                 delay: 1,
@@ -3055,6 +3079,7 @@ name = "app"
             "[[probe]]\nkind = \"http\"\nurl = \"ftp://example.com\"\n",
             "[[probe]]\nkind = \"firewall\"\nport = \"9090/tcp\"\nservice = \"https\"\n",
             "[[probe]]\nkind = \"firewall\"\n",
+            "[[probe]]\nkind = \"firewall\"\nport = \"9090/tcp\"\nzone = \"\"\n",
             "[[probe]]\nkind = \"unknown\"\n",
             "[[probe]]\nkind = \"systemd\"\n",
             "[[probe]]\nkind = \"http\"\nurl = \"https://example.com\"\ncacert = \"\"\n",

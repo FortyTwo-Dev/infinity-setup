@@ -104,21 +104,18 @@ fn probe_steps(probe: &ProbeEntry, target: Option<&TargetUser>, user_mode: bool)
             retries: probe.retries,
             delay: probe.delay,
         })],
-        ProbeEntryKind::FirewallPort { port } => vec![retry(
+        ProbeEntryKind::FirewallPort { port, zone } => vec![retry(
             command_step(
                 format!("Probe firewall port {port}"),
-                vec!["firewall-cmd".to_string(), format!("--query-port={port}")],
+                firewall_query("--query-port", port, zone.as_deref()),
                 true,
             ),
             probe,
         )],
-        ProbeEntryKind::FirewallService { service } => vec![retry(
+        ProbeEntryKind::FirewallService { service, zone } => vec![retry(
             command_step(
                 format!("Probe firewall service {service}"),
-                vec![
-                    "firewall-cmd".to_string(),
-                    format!("--query-service={service}"),
-                ],
+                firewall_query("--query-service", service, zone.as_deref()),
                 true,
             ),
             probe,
@@ -197,6 +194,16 @@ fn systemd_step(
         argv,
         target.is_none() && !user_mode,
     )
+}
+
+/// `firewall-cmd [--zone=<zone>] <query>=<value>`.
+fn firewall_query(query: &str, value: &str, zone: Option<&str>) -> Vec<String> {
+    let mut argv = vec!["firewall-cmd".to_string()];
+    if let Some(zone) = zone {
+        argv.push(format!("--zone={zone}"));
+    }
+    argv.push(format!("{query}={value}"));
+    argv
 }
 
 fn command_step(description: String, argv: Vec<String>, sudo: bool) -> PlanStep {
@@ -423,6 +430,21 @@ mod tests {
         let step = plan.steps[0].as_command().unwrap();
         assert_eq!(step.argv, vec!["firewall-cmd", "--query-port=9090/tcp"]);
         assert!(step.sudo);
+    }
+
+    #[test]
+    fn firewall_probe_uses_its_zone() {
+        let manifest = manifest_with(
+            "[[probe]]\nkind = \"firewall\"\nport = \"9090/tcp\"\nzone = \"internal\"\n",
+        );
+        let plan = ProbeModule
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        let step = plan.steps[0].as_command().unwrap();
+        assert_eq!(
+            step.argv,
+            vec!["firewall-cmd", "--zone=internal", "--query-port=9090/tcp"]
+        );
     }
 
     #[test]
