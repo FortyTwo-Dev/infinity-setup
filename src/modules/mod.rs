@@ -11,6 +11,7 @@ pub mod probe;
 pub mod quadlet;
 pub mod registry;
 pub mod systemd;
+pub mod tls;
 pub mod users;
 
 use std::collections::BTreeMap;
