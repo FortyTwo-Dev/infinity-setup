@@ -344,6 +344,15 @@ remove = []
 # Clean up orphaned dependencies.
 autoremove = false
 
+# Repositories to enable before the package verbs. `epel`/`crb` take no id;
+# `copr` takes `owner/project`, `ppa` takes `ppa:owner/archive`. The distro must
+# support the kind (EPEL/COPR on fedora+rocky, CRB on rocky, PPA on debian+ubuntu).
+# [[packages.repo]]
+# kind = "epel"
+#
+# [[packages.repo]]
+# kind = "crb"
+
 # Per-distribution overrides merge over the base [packages] table.
 [packages.distro.fedora]
 install = ["git", "curl", "htop", "dnf-plugins-core"]

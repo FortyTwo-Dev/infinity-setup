@@ -39,7 +39,7 @@ Each section is optional; `example.isetup` documents every field and the ADRs in
 `docs/decisions/` record the design.
 
 - `[packages]` and `[packages.distro.<id>]` — update, upgrade, install, remove,
-  autoremove, with per-distribution overrides.
+  autoremove, EPEL/CRB/COPR/PPA repositories, with per-distribution overrides.
 - `[[users.*]]` — groups, system and login accounts, uid/gid, home, shell,
   subordinate ids, linger, removal.
 - `[[download]]`, `[[extract]]`, `[[git]]` — fetch a file, an archive or a

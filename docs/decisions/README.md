@@ -32,3 +32,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0025](./ADR-0025-restart-if-changed.md) | Restart units only when something changed | Proposed |
 | [ADR-0026](./ADR-0026-tls-module.md) | Typed TLS/CA module | Proposed |
 | [ADR-0027](./ADR-0027-restic-module.md) | Typed restic module | Proposed |
+| [ADR-0028](./ADR-0028-package-repositories.md) | Package repositories | Proposed |
