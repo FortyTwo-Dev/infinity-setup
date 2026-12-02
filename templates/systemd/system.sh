@@ -25,6 +25,11 @@ systemctl start @{packages}
 # @requires: sudo
 systemctl restart @{packages}
 
+# @verb: restart-if-changed
+# @description: Restart system units only when a file changed
+# @requires: sudo
+systemctl restart @{packages}
+
 # @verb: stop
 # @description: Stop system units
 # @requires: sudo

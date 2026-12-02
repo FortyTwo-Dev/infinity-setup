@@ -21,6 +21,10 @@ systemctl --user start @{packages}
 # @description: Restart user units
 systemctl --user restart @{packages}
 
+# @verb: restart-if-changed
+# @description: Restart user units only when a file changed
+systemctl --user restart @{packages}
+
 # @verb: stop
 # @description: Stop user units
 systemctl --user stop @{packages}

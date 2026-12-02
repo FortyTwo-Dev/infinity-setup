@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow};
 
 use crate::config::Config;
@@ -31,10 +33,15 @@ impl Module for SystemdModule {
         // contract (unknown verb, kind mismatch), then render it as-is.
         templates.validate_values(&manifest.systemd)?;
 
+        // `restart-if-changed` is rendered separately: the runner runs it only
+        // when an earlier file/quadlet write changed something (ADR-0025).
+        let mut values = manifest.systemd.clone();
+        let restart_if_changed = values.remove("restart-if-changed");
+
         // A manifest that declares no systemd verb needs no target: do not
         // resolve a machine-wide target before the [users] module could create
         // it (ADR-0012).
-        if manifest.systemd.is_empty() {
+        if values.is_empty() && restart_if_changed.is_none() {
             return Ok(Plan::default());
         }
 
@@ -47,15 +54,24 @@ impl Module for SystemdModule {
         } else {
             "system.sh"
         };
-        let rendered = templates.steps_for_in(template, &manifest.systemd)?;
-        if rendered.is_empty() {
+        let rendered = templates.steps_for_in(template, &values)?;
+        let restarts = match restart_if_changed {
+            Some(value) => {
+                let only_restart = BTreeMap::from([("restart-if-changed".to_string(), value)]);
+                templates.steps_for_in(template, &only_restart)?
+            }
+            None => Vec::new(),
+        };
+        if rendered.is_empty() && restarts.is_empty() {
             return Ok(Plan::default());
         }
         let Some(target) = config.target(manifest)? else {
-            return Ok(Plan { steps: rendered });
+            let mut steps = rendered;
+            steps.extend(restarts.into_iter().map(if_changed));
+            return Ok(Plan { steps });
         };
 
-        let mut steps = Vec::with_capacity(rendered.len() + 2);
+        let mut steps = Vec::with_capacity(rendered.len() + restarts.len() + 2);
         steps.push(command_step(
             "Enable lingering for the target user",
             format!("loginctl enable-linger {}", target.name),
@@ -69,7 +85,20 @@ impl Module for SystemdModule {
                 .into_iter()
                 .map(|step| wrap_as_target(step, &target)),
         );
+        steps.extend(
+            restarts
+                .into_iter()
+                .map(|step| if_changed(wrap_as_target(step, &target))),
+        );
         Ok(Plan { steps })
+    }
+}
+
+/// Mark a command step as conditional on an earlier write.
+fn if_changed(step: PlanStep) -> PlanStep {
+    match step {
+        PlanStep::Command(step) => PlanStep::IfChanged(step),
+        other => other,
     }
 }
 
@@ -189,6 +218,75 @@ mod tests {
             cmd(&plan.steps[1]).argv,
             vec!["systemctl", "--user", "restart", "c.service"]
         );
+    }
+
+    #[test]
+    fn restart_if_changed_is_conditional() {
+        let module = SystemdModule;
+        let manifest = manifest_with(
+            "[systemd]\nstart = [\"a.socket\"]\nrestart-if-changed = [\"a.socket\"]\n",
+        );
+        let plan = module.plan("arch", &manifest, &user_config()).unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["systemctl", "--user", "start", "a.socket"]
+        );
+        let conditional = plan.steps[1]
+            .as_if_changed()
+            .expect("restart-if-changed is an IfChanged step");
+        assert_eq!(
+            conditional.argv,
+            vec!["systemctl", "--user", "restart", "a.socket"]
+        );
+        assert!(
+            plan.steps[1]
+                .to_string()
+                .contains("only if a previous write changed")
+        );
+    }
+
+    #[test]
+    fn restart_if_changed_alone_renders_a_conditional_step() {
+        let module = SystemdModule;
+        let manifest = manifest_with("[systemd]\nrestart-if-changed = [\"a.service\"]\n");
+        let plan = module.plan("arch", &manifest, &user_config()).unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            plan.steps[0].as_if_changed().unwrap().argv,
+            vec!["systemctl", "--user", "restart", "a.service"]
+        );
+    }
+
+    #[test]
+    fn restart_if_changed_is_wrapped_for_the_target() {
+        let module = SystemdModule;
+        let config = Config {
+            resolved_target: Some(TargetUser {
+                name: "appmgr".to_string(),
+                uid: 4711,
+                home: "/home/appmgr".into(),
+            }),
+            ..Config::default()
+        };
+        let manifest = manifest_with("[systemd]\nrestart-if-changed = [\"a.service\"]\n");
+        let plan = module.plan("arch", &manifest, &config).unwrap();
+        let conditional = plan
+            .steps
+            .last()
+            .unwrap()
+            .as_if_changed()
+            .expect("the restart is conditional");
+        assert_eq!(
+            &conditional.argv[..5],
+            ["runuser", "-u", "appmgr", "--", "env"]
+        );
+        assert!(conditional.argv.ends_with(&[
+            "systemctl".to_string(),
+            "--user".to_string(),
+            "restart".to_string(),
+            "a.service".to_string()
+        ]));
     }
 
     #[test]
