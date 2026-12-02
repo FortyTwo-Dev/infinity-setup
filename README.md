@@ -44,6 +44,8 @@ Each section is optional; `example.isetup` documents every field and the ADRs in
   subordinate ids, linger, removal.
 - `[[download]]`, `[[extract]]`, `[[git]]` — fetch a file, an archive or a
   repository; git converges a checkout at a branch, tag or commit.
+- `[[tls]]` — an internal root CA and leaf certificates (SAN, 0600 keys,
+  renewal, distribution trust, optional OpenSSL config).
 - `[podman]` — networks, secrets, registry logins, builds and digest-pinned
   pulls in the target account's rootless storage. Secrets are read from files
   and piped on stdin; they never appear in the manifest, the plan or the logs.

@@ -135,6 +135,28 @@ mode = "755"
 # owner = "appmgr:appmgr"
 # recursive = true
 
+# TLS: an internal root CA and a leaf, generated after [[file]] and before
+# podman/quadlet. Keys are 0600 and certificates 0644. A root is created once;
+# a leaf is renewed when it expires within `renew_days`. `trust = true` installs
+# the root in the distribution trust store. `config` points to an OpenSSL config
+# for advanced extensions; an intermediate CA/HSM stays a [[command]].
+# [[tls]]
+# kind = "root"
+# name = "atna-root"
+# dir = "/etc/atna/tls"
+# days = 3650
+# trust = true
+#
+# [[tls]]
+# kind = "leaf"
+# name = "wildcard"
+# dir = "/etc/atna/tls"
+# ca = "atna-root"
+# common_name = "*.atnasuite.internal"
+# san = ["DNS:*.atnasuite.internal", "DNS:atnasuite.internal"]
+# days = 825
+# renew_days = 30
+
 # Podman storage and registry operations, run in the target account's session
 # after [[file]] and before [[quadlet]]. Secrets are read from files and piped
 # on stdin; never put a secret in the manifest. A pull must be digest-pinned.
