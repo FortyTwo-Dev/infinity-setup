@@ -317,6 +317,32 @@ mod tests {
     }
 
     #[test]
+    fn status_verbs_are_informational() {
+        let module = SystemdModule;
+        let manifest = manifest_with(
+            "[systemd]\nis-active = [\"a.socket\"]\nis-enabled = [\"a.socket\"]\nstatus = [\"a.socket\"]\n",
+        );
+        let plan = module.plan("fedora", &manifest, &user_config()).unwrap();
+
+        assert_eq!(plan.steps.len(), 3);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["systemctl", "--user", "status", "a.socket"]
+        );
+        assert_eq!(cmd(&plan.steps[0]).allowed_exit_codes, vec![3, 4]);
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["systemctl", "--user", "is-active", "a.socket"]
+        );
+        assert_eq!(cmd(&plan.steps[1]).allowed_exit_codes, vec![3, 4]);
+        assert_eq!(
+            cmd(&plan.steps[2]).argv,
+            vec!["systemctl", "--user", "is-enabled", "a.socket"]
+        );
+        assert_eq!(cmd(&plan.steps[2]).allowed_exit_codes, vec![1]);
+    }
+
+    #[test]
     fn rootful_enable_uses_system_manager_under_sudo() {
         let module = SystemdModule;
         let manifest = manifest_with("[systemd]\nenable = [\"a.service\"]\n");

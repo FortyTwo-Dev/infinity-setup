@@ -29,6 +29,7 @@ cat > "$WORK/firewalld-test.isetup" <<'EOF'
 reload = true
 add-port = ["9090/tcp"]
 add-rich-rule = ["rule family=ipv4 source address=10.0.0.0/8 accept"]
+query-port = ["9090/tcp"]
 
 [[firewalld.forward]]
 port = 443
@@ -52,7 +53,9 @@ echo "--- check ---"
 echo "--- plan ---"
 "$BIN" plan "$WORK/firewalld-test.isetup"
 echo "--- apply ---"
-"$BIN" apply "$WORK/firewalld-test.isetup"
+"$BIN" apply "$WORK/firewalld-test.isetup" | tee "$WORK/apply.log"
+grep -qx 'yes' "$WORK/apply.log" ||
+  { echo "the query-port output does not contain yes" >&2; exit 1; }
 
 # The permanent rules were added and reloaded into the runtime config.
 # firewall-cmd prints forward ports as port=<p>:proto=<pr>:toport=<tp>:toaddr=

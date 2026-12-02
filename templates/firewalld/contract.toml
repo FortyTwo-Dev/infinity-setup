@@ -1,5 +1,5 @@
 name = "firewalld"
-order = ["remove-port", "remove-service", "forward", "add-port", "add-service", "add-rich-rule", "reload"]
+order = ["remove-port", "remove-service", "forward", "add-port", "add-service", "add-rich-rule", "reload", "query-port", "query-service"]
 
 [[distros]]
 id = "fedora"
@@ -45,3 +45,9 @@ kind = "list"
 
 [verbs.reload]
 kind = "flag"
+
+[verbs.query-port]
+kind = "list"
+
+[verbs.query-service]
+kind = "list"

@@ -28,3 +28,18 @@ systemctl --user stop @{packages}
 # @verb: disable
 # @description: Disable user units
 systemctl --user disable @{packages}
+
+# @verb: status
+# @description: Show the status of user units
+# @exit-codes: 3 4
+systemctl --user status @{packages}
+
+# @verb: is-active
+# @description: Check whether user units are active
+# @exit-codes: 3 4
+systemctl --user is-active @{packages}
+
+# @verb: is-enabled
+# @description: Check whether user units are enabled
+# @exit-codes: 1
+systemctl --user is-enabled @{packages}

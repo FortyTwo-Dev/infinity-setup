@@ -44,6 +44,8 @@ reload = true
 enable = ["e2e-test.socket"]
 start = ["e2e-test.socket"]
 restart = ["e2e-test.socket"]
+is-active = ["e2e-test.socket"]
+is-enabled = ["e2e-test.socket"]
 EOF
 
 cd "$HOME"
@@ -60,6 +62,10 @@ grep -q 'Enable user units (skipped: guard is satisfied)' "$WORK/second.log" ||
   { echo "the second apply did not skip the enable" >&2; exit 1; }
 grep -q 'Start user units (skipped: guard is satisfied)' "$WORK/second.log" ||
   { echo "the second apply did not skip the start" >&2; exit 1; }
+grep -qx 'active' "$WORK/second.log" ||
+  { echo "the status output does not contain active" >&2; exit 1; }
+grep -qx 'enabled' "$WORK/second.log" ||
+  { echo "the status output does not contain enabled" >&2; exit 1; }
 
 # The module reloaded the user manager, enabled the unit, and started (then
 # restarted) it.
