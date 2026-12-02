@@ -64,6 +64,14 @@ pub enum ProbeKind {
     Resolve {
         name: String,
     },
+    Tls {
+        host: String,
+        port: u16,
+        servername: String,
+        cacert: Option<String>,
+        timeout: u64,
+        min_days: u64,
+    },
 }
 
 /// A verification step: the runner executes it and stops the plan on failure.
@@ -71,6 +79,10 @@ pub enum ProbeKind {
 pub struct ProbeStep {
     pub description: String,
     pub kind: ProbeKind,
+    /// Retries after the first attempt (0 means one attempt).
+    pub retries: u32,
+    /// Seconds between attempts.
+    pub delay: u64,
 }
 
 /// A command fed from a file instead of argv (ADR-0021): a secret never enters
@@ -95,6 +107,14 @@ pub struct VerifyStep {
     pub sudo: bool,
 }
 
+/// A command step retried on failure (ADR-0023).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryStep {
+    pub step: Step,
+    pub retries: u32,
+    pub delay: u64,
+}
+
 /// One action of a plan: run a command, write a file, or verify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanStep {
@@ -103,6 +123,7 @@ pub enum PlanStep {
     Probe(ProbeStep),
     Stdin(StdinStep),
     Verify(VerifyStep),
+    Retry(RetryStep),
 }
 
 /// Test accessors: the runner dispatches on the variant, the tests read one.
@@ -112,6 +133,7 @@ impl PlanStep {
     pub fn as_command(&self) -> Option<&Step> {
         match self {
             PlanStep::Command(step) => Some(step),
+            PlanStep::Retry(retry) => Some(&retry.step),
             PlanStep::Write(_) | PlanStep::Probe(_) | PlanStep::Stdin(_) | PlanStep::Verify(_) => {
                 None
             }
@@ -125,7 +147,8 @@ impl PlanStep {
             PlanStep::Command(_)
             | PlanStep::Probe(_)
             | PlanStep::Stdin(_)
-            | PlanStep::Verify(_) => None,
+            | PlanStep::Verify(_)
+            | PlanStep::Retry(_) => None,
         }
     }
 
@@ -136,7 +159,8 @@ impl PlanStep {
             PlanStep::Command(_)
             | PlanStep::Write(_)
             | PlanStep::Stdin(_)
-            | PlanStep::Verify(_) => None,
+            | PlanStep::Verify(_)
+            | PlanStep::Retry(_) => None,
         }
     }
 
@@ -147,7 +171,8 @@ impl PlanStep {
             PlanStep::Command(_)
             | PlanStep::Write(_)
             | PlanStep::Probe(_)
-            | PlanStep::Verify(_) => None,
+            | PlanStep::Verify(_)
+            | PlanStep::Retry(_) => None,
         }
     }
 
@@ -155,9 +180,23 @@ impl PlanStep {
     pub fn as_verify(&self) -> Option<&VerifyStep> {
         match self {
             PlanStep::Verify(step) => Some(step),
-            PlanStep::Command(_) | PlanStep::Write(_) | PlanStep::Probe(_) | PlanStep::Stdin(_) => {
-                None
-            }
+            PlanStep::Command(_)
+            | PlanStep::Write(_)
+            | PlanStep::Probe(_)
+            | PlanStep::Stdin(_)
+            | PlanStep::Retry(_) => None,
+        }
+    }
+
+    /// The inner retry step, when this is one.
+    pub fn as_retry(&self) -> Option<&RetryStep> {
+        match self {
+            PlanStep::Retry(step) => Some(step),
+            PlanStep::Command(_)
+            | PlanStep::Write(_)
+            | PlanStep::Probe(_)
+            | PlanStep::Stdin(_)
+            | PlanStep::Verify(_) => None,
         }
     }
 }
@@ -178,10 +217,27 @@ impl fmt::Display for PlanStep {
                 writeln!(f, "  - {}", probe.description)?;
                 match &probe.kind {
                     ProbeKind::Tcp { host, port, .. } => {
-                        writeln!(f, "      probe tcp {host}:{port}")
+                        writeln!(f, "      probe tcp {host}:{port}")?;
                     }
-                    ProbeKind::Resolve { name } => writeln!(f, "      probe resolve {name}"),
+                    ProbeKind::Resolve { name } => {
+                        writeln!(f, "      probe resolve {name}")?;
+                    }
+                    ProbeKind::Tls {
+                        servername,
+                        port,
+                        min_days,
+                        ..
+                    } => {
+                        writeln!(
+                            f,
+                            "      probe tls {servername}:{port} (min {min_days} days)"
+                        )?;
+                    }
                 }
+                if probe.retries > 0 {
+                    writeln!(f, "      retries {} delay {}s", probe.retries, probe.delay)?;
+                }
+                Ok(())
             }
             PlanStep::Stdin(step) => {
                 let sudo = if step.sudo { " [sudo]" } else { "" };
@@ -197,6 +253,13 @@ impl fmt::Display for PlanStep {
                     Some(expected) => writeln!(f, "      expect {expected}"),
                     None => Ok(()),
                 }
+            }
+            PlanStep::Retry(retry) => {
+                write!(f, "{}", retry.step)?;
+                if retry.retries > 0 {
+                    writeln!(f, "      retries {} delay {}s", retry.retries, retry.delay)?;
+                }
+                Ok(())
             }
         }
     }
@@ -289,6 +352,8 @@ mod tests {
                 port: 443,
                 timeout: 5,
             },
+            retries: 0,
+            delay: 0,
         });
 
         assert!(step.as_command().is_none());

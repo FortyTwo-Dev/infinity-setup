@@ -27,3 +27,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0020](./ADR-0020-two-pass-preflight.md) | Two-pass preflight for multiple manifests | Proposed |
 | [ADR-0021](./ADR-0021-podman-module.md) | Podman storage and registry operations | Proposed |
 | [ADR-0022](./ADR-0022-quadlet-fields.md) | Per-entry quadlet container fields | Proposed |
+| [ADR-0023](./ADR-0023-resilient-probes.md) | Resilient probes: retries, internal CA and TLS expiry | Proposed |

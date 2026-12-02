@@ -1,14 +1,15 @@
 use anyhow::Result;
 
 use crate::config::Config;
-use crate::manifest::{Manifest, ProbeEntry};
-use crate::plan::{Plan, PlanStep, ProbeKind, ProbeStep, Step};
+use crate::manifest::{Manifest, ProbeEntry, ProbeEntryKind};
+use crate::plan::{Plan, PlanStep, ProbeKind, ProbeStep, RetryStep, Step};
 use crate::target::TargetUser;
 
 use super::Module;
 
 /// Strict verifications, after every deployment module and before the cleanup:
-/// a failing probe stops the run (ADR-0017).
+/// a failing probe stops the run (ADR-0017); retries and the TLS check live in
+/// ADR-0023.
 pub struct ProbeModule;
 
 impl Module for ProbeModule {
@@ -21,11 +22,11 @@ impl Module for ProbeModule {
             return Ok(Plan::default());
         }
         // Resolve the target only when a probe actually enters its session: a
-        // tcp/http/dns probe does not need the account to exist (ADR-0015).
+        // tcp/http/dns/tls probe does not need the account to exist (ADR-0015).
         let needs_target = manifest.probes.iter().any(|probe| {
             matches!(
-                probe,
-                ProbeEntry::Systemd { .. } | ProbeEntry::Container { .. }
+                &probe.kind,
+                ProbeEntryKind::Systemd { .. } | ProbeEntryKind::Container { .. }
             )
         });
         let target = if needs_target {
@@ -44,15 +45,21 @@ impl Module for ProbeModule {
 
 /// The steps of one probe. A systemd probe with `enabled = true` yields two.
 fn probe_steps(probe: &ProbeEntry, target: Option<&TargetUser>, user_mode: bool) -> Vec<PlanStep> {
-    match probe {
-        ProbeEntry::Systemd { unit, enabled } => {
-            let mut steps = vec![systemd_step(target, user_mode, "is-active", unit, false)];
+    match &probe.kind {
+        ProbeEntryKind::Systemd { unit, enabled } => {
+            let mut steps = vec![retry(
+                systemd_step(target, user_mode, "is-active", unit, false),
+                probe,
+            )];
             if *enabled {
-                steps.push(systemd_step(target, user_mode, "is-enabled", unit, true));
+                steps.push(retry(
+                    systemd_step(target, user_mode, "is-enabled", unit, true),
+                    probe,
+                ));
             }
             steps
         }
-        ProbeEntry::Tcp {
+        ProbeEntryKind::Tcp {
             host,
             port,
             timeout,
@@ -63,40 +70,60 @@ fn probe_steps(probe: &ProbeEntry, target: Option<&TargetUser>, user_mode: bool)
                 port: *port,
                 timeout: *timeout,
             },
+            retries: probe.retries,
+            delay: probe.delay,
         })],
-        ProbeEntry::Http { url, timeout } => vec![command_step(
-            format!("Probe {url}"),
-            vec![
+        ProbeEntryKind::Http {
+            url,
+            timeout,
+            cacert,
+        } => {
+            let mut argv = vec![
                 "curl".to_string(),
                 "--fail".to_string(),
                 "--silent".to_string(),
                 "--show-error".to_string(),
                 "--output".to_string(),
                 "/dev/null".to_string(),
-                "--max-time".to_string(),
-                timeout.to_string(),
-                url.clone(),
-            ],
-            false,
-        )],
-        ProbeEntry::Dns { name } => vec![PlanStep::Probe(ProbeStep {
+            ];
+            if let Some(cacert) = cacert {
+                argv.push("--cacert".to_string());
+                argv.push(cacert.clone());
+            }
+            argv.push("--max-time".to_string());
+            argv.push(timeout.to_string());
+            argv.push(url.clone());
+            vec![retry(
+                command_step(format!("Probe {url}"), argv, false),
+                probe,
+            )]
+        }
+        ProbeEntryKind::Dns { name } => vec![PlanStep::Probe(ProbeStep {
             description: format!("Probe DNS {name}"),
             kind: ProbeKind::Resolve { name: name.clone() },
+            retries: probe.retries,
+            delay: probe.delay,
         })],
-        ProbeEntry::FirewallPort { port } => vec![command_step(
-            format!("Probe firewall port {port}"),
-            vec!["firewall-cmd".to_string(), format!("--query-port={port}")],
-            true,
+        ProbeEntryKind::FirewallPort { port } => vec![retry(
+            command_step(
+                format!("Probe firewall port {port}"),
+                vec!["firewall-cmd".to_string(), format!("--query-port={port}")],
+                true,
+            ),
+            probe,
         )],
-        ProbeEntry::FirewallService { service } => vec![command_step(
-            format!("Probe firewall service {service}"),
-            vec![
-                "firewall-cmd".to_string(),
-                format!("--query-service={service}"),
-            ],
-            true,
+        ProbeEntryKind::FirewallService { service } => vec![retry(
+            command_step(
+                format!("Probe firewall service {service}"),
+                vec![
+                    "firewall-cmd".to_string(),
+                    format!("--query-service={service}"),
+                ],
+                true,
+            ),
+            probe,
         )],
-        ProbeEntry::Container { name } => {
+        ProbeEntryKind::Container { name } => {
             let (mut argv, sudo) = match target {
                 Some(target) => (target.runuser_prefix(), false),
                 None => (Vec::new(), !user_mode),
@@ -107,8 +134,43 @@ fn probe_steps(probe: &ProbeEntry, target: Option<&TargetUser>, user_mode: bool)
                 "run".to_string(),
                 name.clone(),
             ]);
-            vec![command_step(format!("Probe container {name}"), argv, sudo)]
+            vec![retry(
+                command_step(format!("Probe container {name}"), argv, sudo),
+                probe,
+            )]
         }
+        ProbeEntryKind::Tls {
+            host,
+            port,
+            servername,
+            cacert,
+            timeout,
+            min_days,
+        } => vec![PlanStep::Probe(ProbeStep {
+            description: format!("Probe TLS {servername}:{port}"),
+            kind: ProbeKind::Tls {
+                host: host.clone(),
+                port: *port,
+                servername: servername.clone(),
+                cacert: cacert.clone(),
+                timeout: *timeout,
+                min_days: *min_days,
+            },
+            retries: probe.retries,
+            delay: probe.delay,
+        })],
+    }
+}
+
+/// Wrap a command step in the probe's retry policy.
+fn retry(step: PlanStep, probe: &ProbeEntry) -> PlanStep {
+    match step {
+        PlanStep::Command(step) => PlanStep::Retry(RetryStep {
+            step,
+            retries: probe.retries,
+            delay: probe.delay,
+        }),
+        other => other,
     }
 }
 
@@ -285,6 +347,70 @@ mod tests {
                 "5",
                 "https://example.com/health"
             ]
+        );
+    }
+
+    #[test]
+    fn http_probe_uses_the_internal_ca() {
+        let manifest = manifest_with(
+            "[[probe]]\nkind = \"http\"\nurl = \"https://example.com/health\"\ncacert = \"/etc/ca.pem\"\n",
+        );
+        let plan = ProbeModule
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        let argv = &plan.steps[0].as_command().unwrap().argv;
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--cacert", "/etc/ca.pem"])
+        );
+    }
+
+    #[test]
+    fn command_probes_are_retried() {
+        let manifest = manifest_with(
+            "[[probe]]\nkind = \"systemd\"\nunit = \"a.socket\"\nretries = 2\ndelay = 3\n",
+        );
+        let plan = ProbeModule
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        let retry = plan.steps[0].as_retry().unwrap();
+        assert_eq!(retry.retries, 2);
+        assert_eq!(retry.delay, 3);
+        assert_eq!(retry.step.argv[0], "systemctl");
+    }
+
+    #[test]
+    fn native_probes_carry_the_retry_policy() {
+        let manifest = manifest_with(
+            "[[probe]]\nkind = \"tcp\"\nhost = \"127.0.0.1\"\nport = 443\nretries = 0\ndelay = 2\n",
+        );
+        let plan = ProbeModule
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        let probe = plan.steps[0].as_probe().unwrap();
+        assert_eq!(probe.retries, 0);
+        assert_eq!(probe.delay, 2);
+    }
+
+    #[test]
+    fn tls_probe_is_a_native_step() {
+        let manifest = manifest_with(
+            "[[probe]]\nkind = \"tls\"\nhost = \"example.com\"\nport = 443\nmin_days = 7\n",
+        );
+        let plan = ProbeModule
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        let probe = plan.steps[0].as_probe().unwrap();
+        assert_eq!(
+            probe.kind,
+            ProbeKind::Tls {
+                host: "example.com".to_string(),
+                port: 443,
+                servername: "example.com".to_string(),
+                cacert: None,
+                timeout: 5,
+                min_days: 7,
+            }
         );
     }
 

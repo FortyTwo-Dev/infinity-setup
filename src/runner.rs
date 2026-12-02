@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use crate::plan::{Plan, PlanStep, ProbeKind, ProbeStep, StdinStep, Step, VerifyStep, WriteStep};
+use crate::plan::{
+    Plan, PlanStep, ProbeKind, ProbeStep, RetryStep, StdinStep, Step, VerifyStep, WriteStep,
+};
 
 /// Run every step of a plan in order, stopping at the first failure.
 pub fn apply(plan: &Plan) -> Result<()> {
@@ -18,6 +21,7 @@ pub fn apply(plan: &Plan) -> Result<()> {
             PlanStep::Probe(probe) => run_probe(probe)?,
             PlanStep::Stdin(stdin) => run_stdin_step(stdin)?,
             PlanStep::Verify(verify) => run_verify_step(verify)?,
+            PlanStep::Retry(retry) => run_retry_step(retry)?,
         }
     }
     Ok(())
@@ -183,6 +187,26 @@ fn run_step(step: &Step) -> Result<()> {
     check(step, status.code())
 }
 
+/// Run a command step, retrying on failure. The step's own guards are evaluated
+/// on every attempt; a success ends the loop.
+fn run_retry_step(retry: &RetryStep) -> Result<()> {
+    let attempts = retry.retries.saturating_add(1);
+    for attempt in 1..=attempts {
+        match run_step(&retry.step) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < attempts => {
+                println!(
+                    "> {} (attempt {attempt}/{attempts} failed: {error:#}; retrying in {}s)",
+                    retry.step.description, retry.delay
+                );
+                std::thread::sleep(Duration::from_secs(retry.delay));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Run a command whose input comes from a file: the secret never enters argv,
 /// the plan or the logs. The file is opened by the invoking identity (root for
 /// an apply with a target) and its content is piped to the command.
@@ -313,6 +337,24 @@ fn check(step: &Step, code: Option<i32>) -> Result<()> {
 /// Execute a strict verification (ADR-0017): a failed TCP connection or name
 /// resolution stops the plan.
 fn run_probe(probe: &ProbeStep) -> Result<()> {
+    let attempts = probe.retries.saturating_add(1);
+    for attempt in 1..=attempts {
+        match run_probe_once(probe) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < attempts => {
+                println!(
+                    "> {} (attempt {attempt}/{attempts} failed: {error:#}; retrying in {}s)",
+                    probe.description, probe.delay
+                );
+                std::thread::sleep(Duration::from_secs(probe.delay));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn run_probe_once(probe: &ProbeStep) -> Result<()> {
     println!("> {}", probe.description);
     match &probe.kind {
         ProbeKind::Tcp {
@@ -337,8 +379,100 @@ fn run_probe(probe: &ProbeStep) -> Result<()> {
                 anyhow::bail!("DNS probe {name} resolved no address");
             }
         }
+        ProbeKind::Tls {
+            host,
+            port,
+            servername,
+            cacert,
+            timeout,
+            min_days,
+        } => {
+            tls_probe(
+                host,
+                *port,
+                servername,
+                cacert.as_deref(),
+                *timeout,
+                *min_days,
+            )?;
+        }
     }
     Ok(())
+}
+
+/// Check a TLS endpoint with openssl: the handshake, the chain and hostname,
+/// then that the leaf certificate does not expire within `min_days`.
+fn tls_probe(
+    host: &str,
+    port: u16,
+    servername: &str,
+    cacert: Option<&str>,
+    timeout: u64,
+    min_days: u64,
+) -> Result<()> {
+    let connect = format!("{host}:{port}");
+    let mut client = Command::new("timeout");
+    client.args([&timeout.to_string(), "openssl", "s_client"]);
+    client.args([
+        "-connect",
+        &connect,
+        "-servername",
+        servername,
+        "-verify_hostname",
+        servername,
+        "-verify_return_error",
+        "-showcerts",
+    ]);
+    if let Some(cacert) = cacert {
+        client.args(["-CAfile", cacert]);
+    }
+    client
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = client
+        .output()
+        .context("running `openssl s_client` (is openssl installed?)")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("TLS probe {servername}:{port} failed: {}", stderr.trim());
+    }
+    let pem = first_pem(&stdout)
+        .ok_or_else(|| anyhow::anyhow!("TLS probe {servername}:{port} returned no certificate"))?;
+
+    let seconds = min_days.saturating_mul(86_400).to_string();
+    let mut check = Command::new("openssl");
+    check
+        .args(["x509", "-noout", "-checkend", &seconds])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = check
+        .spawn()
+        .context("running `openssl x509` (is openssl installed?)")?;
+    child
+        .stdin
+        .as_mut()
+        .context("openssl x509 did not open its stdin")?
+        .write_all(pem.as_bytes())
+        .context("writing the certificate to openssl x509")?;
+    let checked = child
+        .wait_with_output()
+        .context("waiting for openssl x509")?;
+    if !checked.status.success() {
+        anyhow::bail!("certificate for {servername}:{port} expires within {min_days} days");
+    }
+    Ok(())
+}
+
+/// The first PEM certificate block in an `openssl s_client` output.
+fn first_pem(text: &str) -> Option<String> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let start = text.find(BEGIN)?;
+    let end = text[start..].find(END)? + start + END.len();
+    Some(text[start..end].to_string())
 }
 
 #[cfg(test)]
@@ -640,6 +774,8 @@ mod tests {
                 port,
                 timeout: 2,
             },
+            retries: 0,
+            delay: 0,
         };
         run_probe(&probe).unwrap();
     }
@@ -653,6 +789,8 @@ mod tests {
                 port: 443,
                 timeout: 1,
             },
+            retries: 0,
+            delay: 0,
         };
         assert!(run_probe(&probe).is_err());
     }
@@ -664,6 +802,8 @@ mod tests {
             kind: ProbeKind::Resolve {
                 name: "localhost".into(),
             },
+            retries: 0,
+            delay: 0,
         };
         run_probe(&probe).unwrap();
     }
@@ -675,7 +815,52 @@ mod tests {
             kind: ProbeKind::Resolve {
                 name: String::new(),
             },
+            retries: 0,
+            delay: 0,
         };
         assert!(run_probe(&probe).is_err());
+    }
+
+    #[test]
+    fn retry_step_runs_until_the_command_succeeds() {
+        let base = temp_dir("retry");
+        let marker = base.join("marker");
+        let script = base.join("retry.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ -f '{marker}' ]; then exit 0; fi\ntouch '{marker}'\nexit 1\n",
+                marker = marker.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let step = RetryStep {
+            step: Step {
+                description: "retry".into(),
+                command: script.display().to_string(),
+                argv: vec![script.display().to_string()],
+                shell: false,
+                creates: None,
+                unless: None,
+                sudo: false,
+                allowed_exit_codes: Vec::new(),
+            },
+            retries: 2,
+            delay: 0,
+        };
+        run_retry_step(&step).unwrap();
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn first_pem_extracts_the_leaf_certificate() {
+        let text = "noise\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\ntail";
+        assert_eq!(
+            first_pem(text).as_deref(),
+            Some("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----")
+        );
+        assert!(first_pem("no certificate").is_none());
     }
 }
