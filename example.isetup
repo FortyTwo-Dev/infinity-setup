@@ -164,12 +164,24 @@ mode = "755"
 
 # Containerized services as quadlet units. `state = "present"` (default)
 # deploys; `state = "absent"` leaves the unit removal to the cleanup module,
-# after [systemd] stop/disable.
+# after [systemd] stop/disable. `network`/`secret` refer to the podman objects;
+# `healthcheck` gives `[[probe]] kind = "container"` something to verify.
 # [[quadlet]]
 # name = "traefik"
 # template = "traefik.unit"
 # image = "docker.io/traefik:v3.4@sha256:..."
 # socket = ["80", "443"]
+# network = ["services"]
+# secret = ["registry_password:REGISTRY_PASSWORD"]
+# environment = ["TZ=UTC"]
+# exec = "/entrypoint.sh --config=/etc/traefik.yml"
+# working_dir = "/etc/traefik"
+# auto_update = "registry"       # or "local"
+#
+# [quadlet.healthcheck]
+# cmd = "traefik healthcheck --ping"
+# interval = "10s"
+# retries = 3
 #
 # Uninstall: [systemd] stop/disable, then [[quadlet]] state = "absent"; remove
 # the account in a second manifest (apply stop.isetup remove-user.isetup).
