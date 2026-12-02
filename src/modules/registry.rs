@@ -10,6 +10,7 @@ use crate::modules::packages::PackagesModule;
 use crate::modules::podman::PodmanModule;
 use crate::modules::probe::ProbeModule;
 use crate::modules::quadlet::QuadletModule;
+use crate::modules::restic::ResticModule;
 use crate::modules::systemd::SystemdModule;
 use crate::modules::tls::TlsModule;
 use crate::modules::users::UsersModule;
@@ -30,6 +31,7 @@ pub fn all_modules() -> Vec<Box<dyn Module>> {
         Box::new(FirewalldModule),
         Box::new(CommandModule),
         Box::new(ProbeModule),
+        Box::new(ResticModule),
         Box::new(CleanupModule),
     ]
 }
@@ -60,6 +62,7 @@ mod tests {
                 "firewalld",
                 "command",
                 "probe",
+                "restic",
                 "cleanup",
             ]
         );

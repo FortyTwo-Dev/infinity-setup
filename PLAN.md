@@ -17,7 +17,8 @@ argv is distribution-independent.
 - Rust CLI: `detect`, `check`, `plan`, `apply`; several manifests per command,
   a two-pass preflight, `--config` and `--distro`.
 - Manifest: packages (with per-distro overrides), users, download, extract, git,
-  tls (root/leaf, SAN, renewal, trust, OpenSSL config), file (copy/move/symlink/
+  tls (root/leaf, SAN, renewal, trust, OpenSSL config), restic (init/backup/
+  retention/check/timer), file (copy/move/symlink/
   mkdir/remove/remove-dir, managed blocks, recursive mode/owner), podman
   (network/secret/login/build/pull), quadlet (socket,
   container, per-entry network/secret/healthcheck/environment/exec/auto_update/
@@ -65,11 +66,11 @@ distribution trust and an optional OpenSSL config. The advanced cases
 (intermediate CA, HSM, CRL/OCSP) stay `[[command]]`; reloading the consumer is
 explicit (`restart`/`restart-if-changed`).
 
-### restic
+### restic — done
 
-Init, backup, forget/prune, check, restore; repository and password from files,
-never in the plan; retention; a systemd timer; a restore test. Typed module or
-official templates.
+A typed module initializes, backs up, applies retention, checks and installs a
+systemd timer; the password is read by restic from a file. Restore is an
+operator command, tested by the e2e.
 
 ### Extensions
 
@@ -103,4 +104,6 @@ official templates.
 - A local registry with a self-signed certificate needs its CA in the target's
   `~/.config/containers/certs.d`.
 - A TLS root is create-only; replacing it is a manual removal. A leaf renewal
-  does not reload the consumer by itself.
+  reloads the consumer only through the explicit `restart` list.
+- A restic backup runs on every apply; the timer units are rootful and are not
+  removed by an absent entry.

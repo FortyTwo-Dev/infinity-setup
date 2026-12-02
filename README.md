@@ -59,6 +59,8 @@ Each section is optional; `example.isetup` documents every field and the ADRs in
   masquerade and queries, including explicit zone-scoped rules.
 - `[[command]]` — a one-off command with an explicit argv (no shell string),
   `sudo`, and `creates`/`unless` guards.
+- `[[restic]]` — repository, backup, retention, check and an optional
+  systemd timer; the password is read from a file, restore stays manual.
 - `[[probe]]` — strict systemd, TCP, HTTP(S), TLS (chain, hostname and
   expiry), DNS, firewall and container checks; retries/delay on every probe,
   an optional internal CA; a failing probe stops the apply.

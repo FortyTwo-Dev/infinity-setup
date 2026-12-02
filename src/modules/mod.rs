@@ -10,6 +10,7 @@ pub mod podman;
 pub mod probe;
 pub mod quadlet;
 pub mod registry;
+pub mod restic;
 pub mod systemd;
 pub mod tls;
 pub mod users;

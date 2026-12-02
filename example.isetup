@@ -316,6 +316,22 @@ mode = "755"
 # name = "traefik"                # `podman healthcheck run`; the quadlet entry
 #                                 # must declare a [quadlet.healthcheck]
 
+# Restic backups: init is guarded, backup runs on every apply, retention only
+# when a keep_* is set, check optional, and a systemd timer when `schedule` is
+# present. The password is read by restic from the file; it never enters the
+# plan or the argv. Restore is an operator command, not an apply step.
+# [[restic]]
+# name = "atna"
+# repository = "/srv/restic/atna"
+# password_file = "/root/restic.pass"
+# paths = ["/etc/atna", "/home/appmgr"]
+# exclude = ["*.tmp"]
+# keep_daily = 7
+# keep_weekly = 4
+# keep_monthly = 6
+# check = true
+# schedule = "daily"
+
 [packages]
 # Refresh the package index / check for updates.
 update = true
