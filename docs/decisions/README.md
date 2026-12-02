@@ -33,3 +33,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0026](./ADR-0026-tls-module.md) | Typed TLS/CA module | Proposed |
 | [ADR-0027](./ADR-0027-restic-module.md) | Typed restic module | Proposed |
 | [ADR-0028](./ADR-0028-package-repositories.md) | Package repositories | Proposed |
+| [ADR-0029](./ADR-0029-7z-extract.md) | 7z extraction | Proposed |

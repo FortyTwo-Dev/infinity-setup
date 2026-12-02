@@ -77,7 +77,7 @@ operator command, tested by the e2e.
 
 - packages: pinned versions, groupinstall, hold, local RPM (repositories are
   done, ADR-0028).
-- extract: 7z and other formats.
+- extract: other formats beyond tar/zip/7z.
 - download: auth/headers (secrets from files), retries, checksums other than
   sha256.
 - git: credentials, submodules, shallow clone — only if needed.
