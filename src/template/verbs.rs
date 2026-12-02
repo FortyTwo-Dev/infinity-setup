@@ -10,6 +10,10 @@ pub struct Verb {
     pub description: Option<String>,
     /// Target path template of a `template` verb (`# @dest: @{home}/.../@{name}.socket`).
     pub dest: Option<String>,
+    /// Path template that makes the command "done" when it exists (`# @creates:`).
+    pub creates: Option<String>,
+    /// Path template that skips the command when it exists (`# @unless:`).
+    pub unless: Option<String>,
     pub sudo: bool,
     pub exit_codes: Vec<i32>,
     /// Last non-comment body line: the command of a command verb.
@@ -56,6 +60,8 @@ fn new_verb(name: &str) -> Verb {
         name: name.to_string(),
         description: None,
         dest: None,
+        creates: None,
+        unless: None,
         sudo: false,
         exit_codes: Vec::new(),
         command: String::new(),
@@ -87,6 +93,8 @@ fn apply_field(verb: &mut Verb, key: &str, value: &str) {
     match key {
         "description" => verb.description = Some(value.to_string()),
         "dest" => verb.dest = Some(value.to_string()),
+        "creates" => verb.creates = Some(value.to_string()),
+        "unless" => verb.unless = Some(value.to_string()),
         "requires" => verb.sudo = directive::requires_contains(value, "sudo"),
         "exit-codes" => verb.exit_codes = directive::parse_exit_codes(value),
         _ => {}
@@ -159,5 +167,16 @@ Description=Socket
         let verbs = parse(sample()).unwrap();
         assert_eq!(verbs["install"].body, "dnf install -y @{packages}");
         assert!(verbs["install"].dest.is_none());
+        assert!(verbs["install"].creates.is_none());
+        assert!(verbs["install"].unless.is_none());
+    }
+
+    #[test]
+    fn parses_creates_and_unless_directives() {
+        let content =
+            "# @verb: fetch\n# @creates: @{dest}\n# @unless: /tmp/never\ncurl -o @{dest} @{url}\n";
+        let verbs = parse(content).unwrap();
+        assert_eq!(verbs["fetch"].creates.as_deref(), Some("@{dest}"));
+        assert_eq!(verbs["fetch"].unless.as_deref(), Some("/tmp/never"));
     }
 }

@@ -4,7 +4,7 @@ pub mod verbs;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -199,7 +199,7 @@ fn steps_for_verb(
     }
 
     let description = verb.description.clone().unwrap_or_else(|| name.to_string());
-    let make = |command: String| -> Result<PlanStep> {
+    let make = |command: String, subs: &BTreeMap<String, String>| -> Result<PlanStep> {
         let argv = crate::template::argv::tokenize(&command)
             .map_err(|e| anyhow!("verb `{name}` in `{template}`: {e}"))?;
         Ok(PlanStep::Command(Step {
@@ -207,6 +207,8 @@ fn steps_for_verb(
             command,
             argv,
             shell: crate::template::argv::needs_shell(&verb.command),
+            creates: verb_path(verb.creates.as_deref(), subs, name, template)?,
+            unless: verb_guard(verb.unless.as_deref(), subs, name, template)?,
             sudo: verb.sudo,
             allowed_exit_codes: verb.exit_codes.clone(),
         }))
@@ -214,14 +216,14 @@ fn steps_for_verb(
 
     let steps = match (spec.kind, value) {
         (VerbKind::Flag, VerbValue::Flag(true)) => {
-            vec![make(verb.command.clone())?]
+            vec![make(verb.command.clone(), &BTreeMap::new())?]
         }
         (VerbKind::Flag, VerbValue::Flag(false)) => Vec::new(),
         (VerbKind::List, VerbValue::List(list)) if !list.is_empty() => {
             let mut subs = BTreeMap::new();
             subs.insert("packages".to_string(), list.join(" "));
             match render_command(name, template, spec, &verb.command, &subs)? {
-                Some(command) => vec![make(command)?],
+                Some(command) => vec![make(command, &subs)?],
                 None => Vec::new(),
             }
         }
@@ -230,7 +232,7 @@ fn steps_for_verb(
             for item in items {
                 let item = with_defaults(item, &spec.defaults);
                 if let Some(command) = render_command(name, template, spec, &verb.command, &item)? {
-                    steps.push(make(command)?);
+                    steps.push(make(command, &item)?);
                 }
             }
             steps
@@ -300,6 +302,42 @@ fn with_defaults(
     let mut effective = defaults.clone();
     effective.extend(item.iter().map(|(key, value)| (key.clone(), value.clone())));
     effective
+}
+
+/// Render a `# @creates:` path template for one item.
+fn verb_path(
+    template_path: Option<&str>,
+    subs: &BTreeMap<String, String>,
+    name: &str,
+    template: &str,
+) -> Result<Option<PathBuf>> {
+    template_path
+        .map(|path| {
+            substitute_text(path, subs)
+                .map(PathBuf::from)
+                .map_err(|e| anyhow!("verb `{name}` in `{template}` @creates: {e}"))
+        })
+        .transpose()
+}
+
+/// Render and tokenize a `# @unless:` guard command for one item.
+fn verb_guard(
+    template_command: Option<&str>,
+    subs: &BTreeMap<String, String>,
+    name: &str,
+    template: &str,
+) -> Result<Option<Vec<String>>> {
+    template_command
+        .map(|command| {
+            let rendered = substitute_text(command, subs)
+                .map_err(|e| anyhow!("verb `{name}` in `{template}` @unless: {e}"))?;
+            if rendered.trim().is_empty() {
+                bail!("verb `{name}` in `{template}` @unless: empty guard");
+            }
+            crate::template::argv::tokenize(&rendered)
+                .map_err(|e| anyhow!("verb `{name}` in `{template}` @unless: {e}"))
+        })
+        .transpose()
 }
 
 /// Render a `template` verb: one `WriteStep` per item, with the body and the
@@ -429,6 +467,8 @@ mod tests {
                 description: None,
                 sudo: true,
                 exit_codes: vec![],
+                creates: None,
+                unless: None,
                 command: "dnf install -y @{packages}".into(),
                 dest: None,
                 body: "dnf install -y @{packages}".into(),
@@ -441,6 +481,8 @@ mod tests {
                 description: None,
                 sudo: false,
                 exit_codes: vec![100],
+                creates: None,
+                unless: None,
                 command: "dnf check-update".into(),
                 dest: None,
                 body: "dnf check-update".into(),
@@ -607,6 +649,8 @@ mod tests {
                 description: Some("Download".into()),
                 sudo: false,
                 exit_codes: vec![],
+                creates: None,
+                unless: None,
                 command: "curl -fSL -o @{dest} @{url}".into(),
                 dest: None,
                 body: "curl -fSL -o @{dest} @{url}".into(),
@@ -663,6 +707,8 @@ mod tests {
                 description: None,
                 sudo: false,
                 exit_codes: vec![],
+                creates: None,
+                unless: None,
                 command: "echo @{sha256} @{dest} | sha256sum -c -".into(),
                 dest: None,
                 body: "echo @{sha256} @{dest} | sha256sum -c -".into(),
@@ -714,6 +760,8 @@ mod tests {
                 description: None,
                 sudo: true,
                 exit_codes: vec![],
+                creates: None,
+                unless: None,
                 command: "usermod --add-subuids @{start}-@{end} @{name}".into(),
                 dest: None,
                 body: "usermod --add-subuids @{start}-@{end} @{name}".into(),
@@ -851,6 +899,8 @@ mod tests {
                 description: None,
                 sudo: true,
                 exit_codes: vec![],
+                creates: None,
+                unless: None,
                 command: "useradd -m -U @{name}".into(),
                 dest: None,
                 body: "useradd -m -U @{name}".into(),
@@ -902,6 +952,74 @@ mod tests {
             "the value must stay one argument: {:?}",
             step.argv
         );
+    }
+
+    #[test]
+    fn creates_and_unless_directives_render_per_item() {
+        let mut set = plain_set();
+        {
+            let verb = set
+                .templates
+                .get_mut("users.sh")
+                .unwrap()
+                .get_mut("user")
+                .unwrap();
+            verb.creates = Some("@{home}/done".into());
+            verb.unless = Some("test -f @{home}/marker".into());
+        }
+        let item = BTreeMap::from([
+            ("name".to_string(), "appmgr".to_string()),
+            ("home".to_string(), "/home/appmgr".to_string()),
+        ]);
+        let values = BTreeMap::from([("user".to_string(), VerbValue::Items(vec![item]))]);
+        let distro = set.distro("fedora").unwrap();
+        let steps = set.steps_for(distro, &values).unwrap();
+
+        let step = cmd(&steps[0]);
+        assert_eq!(
+            step.creates,
+            Some(std::path::PathBuf::from("/home/appmgr/done"))
+        );
+        assert_eq!(
+            step.unless,
+            Some(vec![
+                "test".to_string(),
+                "-f".to_string(),
+                "/home/appmgr/marker".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn creates_directive_with_an_unbound_placeholder_errors() {
+        let mut set = plain_set();
+        set.templates
+            .get_mut("users.sh")
+            .unwrap()
+            .get_mut("user")
+            .unwrap()
+            .creates = Some("@{nope}".into());
+        let item = BTreeMap::from([("name".to_string(), "appmgr".to_string())]);
+        let values = BTreeMap::from([("user".to_string(), VerbValue::Items(vec![item]))]);
+        let distro = set.distro("fedora").unwrap();
+        let err = set.steps_for(distro, &values).unwrap_err();
+        assert!(err.to_string().contains("@creates"), "got: {err}");
+    }
+
+    #[test]
+    fn empty_unless_guard_errors() {
+        let mut set = plain_set();
+        set.templates
+            .get_mut("users.sh")
+            .unwrap()
+            .get_mut("user")
+            .unwrap()
+            .unless = Some(String::new());
+        let item = BTreeMap::from([("name".to_string(), "appmgr".to_string())]);
+        let values = BTreeMap::from([("user".to_string(), VerbValue::Items(vec![item]))]);
+        let distro = set.distro("fedora").unwrap();
+        let err = set.steps_for(distro, &values).unwrap_err();
+        assert!(err.to_string().contains("empty guard"), "got: {err}");
     }
 
     #[test]
@@ -962,6 +1080,8 @@ mod tests {
                 dest: Some("@{home}/.config/containers/systemd/@{name}.socket".into()),
                 sudo: false,
                 exit_codes: vec![],
+                creates: None,
+                unless: None,
                 command: "WantedBy=sockets.target".into(),
                 body: "[Socket]\n@{listen_lines}\n[Install]\nWantedBy=sockets.target".into(),
             },
@@ -974,6 +1094,8 @@ mod tests {
                 dest: Some("@{home}/.config/containers/systemd/@{name}.container".into()),
                 sudo: false,
                 exit_codes: vec![],
+                creates: None,
+                unless: None,
                 command: "WantedBy=default.target".into(),
                 body: "[Container]\nImage=@{image}\nContainerName=@{name}".into(),
             },
