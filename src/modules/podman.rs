@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::manifest::{
     Manifest, PodmanBuild, PodmanLogin, PodmanNetwork, PodmanPull, PodmanSecret,
 };
-use crate::plan::{Plan, PlanStep, StdinStep, Step, VerifyStep};
+use crate::plan::{Plan, PlanStep, StdinStep, StdoutGuard, Step, VerifyStep};
 use crate::target::TargetUser;
 
 use super::Module;
@@ -126,12 +126,14 @@ impl Privilege {
         args: &[&str],
         stdin_file: PathBuf,
         unless: Option<Vec<String>>,
+        unless_stdout: Option<StdoutGuard>,
     ) -> PlanStep {
         PlanStep::Stdin(StdinStep {
             description,
             argv: self.podman(args),
             stdin_file,
             unless,
+            unless_stdout,
             sudo: self.sudo,
         })
     }
@@ -173,6 +175,7 @@ fn secret_step(secret: &PodmanSecret, privilege: &Privilege) -> PlanStep {
         &["secret", "create", &secret.name, "-"],
         PathBuf::from(&secret.file),
         Some(guard),
+        None,
     )
 }
 
@@ -231,7 +234,11 @@ fn login_steps(
             &login.registry,
         ],
         PathBuf::from(&login.password_file),
-        Some(guard),
+        None,
+        Some(StdoutGuard {
+            argv: guard,
+            expected: login.username.clone(),
+        }),
     ));
     Ok(steps)
 }
@@ -460,10 +467,13 @@ mod tests {
                 "registry.example:9443"
             ]
         );
+        assert!(step.unless.is_none());
+        let guard = step.unless_stdout.as_ref().expect("output guard");
         assert_eq!(
-            step.unless.as_deref().unwrap(),
+            guard.argv,
             ["podman", "login", "--get-login", "registry.example:9443"]
         );
+        assert_eq!(guard.expected, "atna");
     }
 
     #[test]

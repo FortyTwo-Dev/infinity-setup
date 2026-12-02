@@ -136,4 +136,13 @@ sudo "$BIN" apply "$WORK/login.isetup" | tee "$WORK/apply2.log"
 grep -q 'skipped: guard is satisfied' "$WORK/apply2.log" ||
   { echo "the login guard did not skip" >&2; exit 1; }
 
+# A different user in the auth file must not satisfy the guard: the login has
+# to run again for the requested username.
+echo "--- a different logged-in user is replaced ---"
+printf 'x' | sudo "${TARGET_ENV[@]}" podman login --username other \
+  --password-stdin "$REGISTRY" >/dev/null
+[ "$(sudo "${TARGET_ENV[@]}" podman login --get-login "$REGISTRY")" = "other" ]
+sudo "$BIN" apply "$WORK/login.isetup" | tee "$WORK/apply3.log"
+[ "$(sudo "${TARGET_ENV[@]}" podman login --get-login "$REGISTRY")" = "e2e" ]
+
 echo "E2E_PODMAN_LOGIN_OK"

@@ -67,7 +67,7 @@ secret is created with `podman secret create <name> -`; a login uses
 |-----------|-------|
 | network | `podman network exists <name>` |
 | secret | `podman secret inspect <name>` |
-| login | `podman login --get-login <registry>` |
+| login | `podman login --get-login <registry>` prints the requested username |
 | build | `podman image exists <tag>` unless `force = true` |
 | pull | `podman image exists <image@digest>` |
 

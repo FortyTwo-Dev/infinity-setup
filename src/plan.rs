@@ -94,7 +94,15 @@ pub struct StdinStep {
     pub stdin_file: PathBuf,
     /// Skip the step when this guard argv exits 0 (ADR-0014).
     pub unless: Option<Vec<String>>,
+    /// Skip the step when this guard argv prints exactly `expected`.
+    pub unless_stdout: Option<StdoutGuard>,
     pub sudo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdoutGuard {
+    pub argv: Vec<String>,
+    pub expected: String,
 }
 
 /// A command whose standard output must match an expected value, e.g. an image
@@ -287,7 +295,16 @@ impl fmt::Display for PlanStep {
                 let sudo = if step.sudo { " [sudo]" } else { "" };
                 writeln!(f, "  - {}{}", step.description, sudo)?;
                 writeln!(f, "      $ {}", step.argv.join(" "))?;
-                writeln!(f, "      stdin {}", step.stdin_file.display())
+                writeln!(f, "      stdin {}", step.stdin_file.display())?;
+                match &step.unless_stdout {
+                    Some(guard) => writeln!(
+                        f,
+                        "      unless `{}` prints `{}`",
+                        guard.argv.join(" "),
+                        guard.expected
+                    ),
+                    None => Ok(()),
+                }
             }
             PlanStep::Verify(step) => {
                 let sudo = if step.sudo { " [sudo]" } else { "" };

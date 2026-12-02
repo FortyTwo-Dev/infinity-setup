@@ -229,6 +229,12 @@ fn run_stdin_step(step: &StdinStep) -> Result<()> {
         println!("> {} (skipped: guard is satisfied)", step.description);
         return Ok(());
     }
+    if let Some(guard) = &step.unless_stdout
+        && guard_stdout_matches(step.sudo, &guard.argv, &guard.expected)?
+    {
+        println!("> {} (skipped: guard is satisfied)", step.description);
+        return Ok(());
+    }
 
     println!("> {}", step.description);
     let input = fs::File::open(&step.stdin_file)
@@ -300,6 +306,17 @@ fn guard_succeeds(sudo: bool, argv: &[String]) -> Result<bool> {
         .status()
         .with_context(|| format!("failed to execute guard `{}`", argv.join(" ")))?;
     Ok(status.success())
+}
+
+/// Run a guard and compare its standard output with the expected value. A
+/// failed command means "not satisfied" (the step runs).
+fn guard_stdout_matches(sudo: bool, argv: &[String], expected: &str) -> Result<bool> {
+    let output = build(argv, false, "", sudo)?
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .with_context(|| format!("failed to execute guard `{}`", argv.join(" ")))?;
+    Ok(output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == expected)
 }
 
 /// Build the `Command` for a step, prefixing with `sudo` when required.
@@ -513,6 +530,7 @@ mod tests {
             ],
             stdin_file: secret,
             unless: None,
+            unless_stdout: None,
             sudo: false,
         };
         run_stdin_step(&step).unwrap();
@@ -534,6 +552,57 @@ mod tests {
             ],
             stdin_file: secret,
             unless: Some(vec!["true".into()]),
+            unless_stdout: None,
+            sudo: false,
+        };
+        run_stdin_step(&step).unwrap();
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn stdin_step_runs_when_the_stdout_guard_differs() {
+        let base = temp_dir("stdin-stdout-run");
+        let secret = base.join("secret");
+        let out = base.join("out");
+        std::fs::write(&secret, "hunter2").unwrap();
+        let step = StdinStep {
+            description: "feed".into(),
+            argv: vec![
+                "cp".into(),
+                "/dev/stdin".into(),
+                out.to_string_lossy().into_owned(),
+            ],
+            stdin_file: secret,
+            unless: None,
+            unless_stdout: Some(crate::plan::StdoutGuard {
+                argv: vec!["printf".into(), "other".into()],
+                expected: "e2e".into(),
+            }),
+            sudo: false,
+        };
+        run_stdin_step(&step).unwrap();
+        assert!(out.exists());
+    }
+
+    #[test]
+    fn stdin_step_skips_when_the_stdout_guard_matches() {
+        let base = temp_dir("stdin-stdout-skip");
+        let secret = base.join("secret");
+        let out = base.join("out");
+        std::fs::write(&secret, "hunter2").unwrap();
+        let step = StdinStep {
+            description: "feed".into(),
+            argv: vec![
+                "cp".into(),
+                "/dev/stdin".into(),
+                out.to_string_lossy().into_owned(),
+            ],
+            stdin_file: secret,
+            unless: None,
+            unless_stdout: Some(crate::plan::StdoutGuard {
+                argv: vec!["printf".into(), "other".into()],
+                expected: "other".into(),
+            }),
             sudo: false,
         };
         run_stdin_step(&step).unwrap();
@@ -547,6 +616,7 @@ mod tests {
             argv: vec!["true".into()],
             stdin_file: PathBuf::from("/nonexistent/isetup-secret"),
             unless: None,
+            unless_stdout: None,
             sudo: false,
         };
         assert!(run_stdin_step(&step).is_err());
