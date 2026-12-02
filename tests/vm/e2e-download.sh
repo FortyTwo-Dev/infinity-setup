@@ -42,6 +42,11 @@ echo "--- plan ---"
 echo "--- apply ---"
 "$BIN" apply "$WORK/download-test.isetup"
 
+echo "--- apply (second run) ---"
+"$BIN" apply "$WORK/download-test.isetup" | tee "$WORK/second.log"
+grep -q 'Download file (skipped:' "$WORK/second.log" ||
+  { echo "the second apply did not skip the download" >&2; exit 1; }
+
 # Assertions.
 test -f "$WORK/downloaded.txt"
 cmp "$WORK/payload.txt" "$WORK/downloaded.txt"

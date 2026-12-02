@@ -86,4 +86,16 @@ test ! -e "$WORK/src/movable.txt"
 [ "$(stat -c %U "$WORK/out/moved.txt")" = "$USER" ]
 test -L "$WORK/link.txt"
 [ "$(readlink "$WORK/link.txt")" = "$WORK/out/copied.txt" ]
+
+# A content-only manifest applied twice: the second write is unchanged.
+cat > "$WORK/write-test.isetup" <<EOF
+[[file]]
+dest = "$WORK/out/written.txt"
+content = "stable content"
+EOF
+"$BIN" apply "$WORK/write-test.isetup"
+"$BIN" apply "$WORK/write-test.isetup" | tee "$WORK/write-second.log"
+grep -q 'Write file content (unchanged' "$WORK/write-second.log" ||
+  { echo "the second write was not reported as unchanged" >&2; exit 1; }
+test -f "$WORK/out/written.txt"
 echo "E2E_FILE_OK"

@@ -54,6 +54,13 @@ echo "--- plan ---"
 echo "--- apply ---"
 "$BIN" apply "$WORK/systemd-test.isetup"
 
+echo "--- apply (second run) ---"
+"$BIN" apply "$WORK/systemd-test.isetup" | tee "$WORK/second.log"
+grep -q 'Enable user units (skipped: guard is satisfied)' "$WORK/second.log" ||
+  { echo "the second apply did not skip the enable" >&2; exit 1; }
+grep -q 'Start user units (skipped: guard is satisfied)' "$WORK/second.log" ||
+  { echo "the second apply did not skip the start" >&2; exit 1; }
+
 # The module reloaded the user manager, enabled the unit, and started (then
 # restarted) it.
 systemctl --user is-active e2e-test.socket

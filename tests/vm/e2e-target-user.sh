@@ -173,9 +173,10 @@ start = ["$APP.socket"]
 EOF
 
 # One command, two manifests, processed in order: the first creates the
-# account, the second targets it.
-echo "--- apply bootstrap and apps in one run (root) ---"
-sudo "$BIN" --config "$CONF" apply "$USERS_MANIFEST" "$APPS_MANIFEST"
+# account, the second targets it. The 077 umask must not leak to the units.
+echo "--- apply bootstrap and apps in one run (root, umask 077) ---"
+sudo sh -c 'umask 077; exec "$0" --config "$1" apply "$2" "$3"' \
+  "$BIN" "$CONF" "$USERS_MANIFEST" "$APPS_MANIFEST"
 
 # The account exists with the pinned uid and the expected home, owns it, has
 # subordinate ranges and lingering.
@@ -207,6 +208,15 @@ sudo test -f "$CONT" || fail "$CONT was not written"
   fail "$SOCK is owned by $(sudo stat -c %U "$SOCK"), expected root"
 [[ "$(sudo stat -c %U "$CONT")" == "root" ]] ||
   fail "$CONT is owned by $(sudo stat -c %U "$CONT"), expected root"
+
+# The 077 umask of the apply must not leak to the root-owned units and their
+# directory: the account's manager has to read them (ADR-0014).
+[[ "$(sudo stat -c %a "$SOCK")" == "644" ]] ||
+  fail "$SOCK is $(sudo stat -c %a "$SOCK"), expected 0644"
+[[ "$(sudo stat -c %a "$CONT")" == "644" ]] ||
+  fail "$CONT is $(sudo stat -c %a "$CONT"), expected 0644"
+[[ "$(sudo stat -c %a "/etc/containers/systemd/users/$TARGET_UID")" == "755" ]] ||
+  fail "the per-uid directory is not 0755"
 
 # The parent directories are root-owned and not group/world-writable: that is
 # what stops the account from replacing a unit with a symlink.
@@ -248,6 +258,23 @@ grep -q 'target_user' <<<"$out" ||
   fail "error does not mention target_user: $out"
 grep -qi 'root' <<<"$out" ||
   fail "error does not mention root: $out"
+
+# Negative: the preflight refuses before the first manifest is applied.
+echo "--- negative: preflight across manifests ---"
+cat > "$WORK/pre.isetup" <<EOF
+[[file]]
+dest = "$WORK/pre-written.txt"
+content = "must not be written"
+EOF
+set +e
+out="$("$BIN" --config "$NO_TARGET_CONF" apply "$WORK/pre.isetup" "$APPS_MANIFEST" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -ne 0 ]] || fail "the multi-manifest apply should have failed without root"
+test ! -e "$WORK/pre-written.txt" ||
+  fail "the first manifest was applied before the root preflight"
+grep -q 'target_user' <<<"$out" ||
+  fail "error does not mention target_user: $out"
 
 cleanup
 trap - EXIT
