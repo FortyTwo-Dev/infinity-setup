@@ -8,6 +8,12 @@ template = "app.unit"
 detect = ["fedora"]
 
 [[distros]]
+id = "rocky"
+manager = "quadlet"
+template = "app.unit"
+detect = ["rocky"]
+
+[[distros]]
 id = "debian"
 manager = "quadlet"
 template = "app.unit"

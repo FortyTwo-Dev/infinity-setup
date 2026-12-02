@@ -8,6 +8,12 @@ template = "dnf.sh"
 detect = ["fedora"]
 
 [[distros]]
+id = "rocky"
+manager = "dnf"
+template = "dnf.sh"
+detect = ["rocky"]
+
+[[distros]]
 id = "debian"
 manager = "apt-get"
 template = "apt.sh"
