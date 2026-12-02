@@ -18,6 +18,7 @@ use config::Config;
 use modules::registry;
 use plan::Plan;
 use runner::apply;
+use target::TargetUser;
 use template::TemplateSet;
 
 fn main() -> Result<()> {
@@ -30,6 +31,7 @@ fn main() -> Result<()> {
         Some("plan") | Some("apply") => {
             let (paths, distro) = parse_target_args(&args[2..])?;
             preflight(&paths, &config, args[1] == "apply")?;
+            validate_plans(&paths, &config, distro.as_deref())?;
             for path in &paths {
                 if paths.len() > 1 {
                     println!("=== {path} ===");
@@ -146,8 +148,7 @@ fn detect(config: &Config) -> Result<()> {
 }
 
 /// Load and validate every manifest before the first one runs: a target needs
-/// root, and a malformed later manifest must not leave an earlier one applied
-/// (ADR-0014).
+/// root, and a malformed later manifest must not leave an earlier one applied.
 fn preflight(paths: &[String], config: &Config, root: bool) -> Result<()> {
     let mut needs_root = false;
     for path in paths {
@@ -159,6 +160,51 @@ fn preflight(paths: &[String], config: &Config, root: bool) -> Result<()> {
         require_root()?;
     }
     Ok(())
+}
+
+/// Build every module plan for every manifest before the first effect. A
+/// template error in a later manifest then aborts the run before the earlier
+/// one is applied; the deploy must not stop half-applied.
+fn validate_plans(paths: &[String], config: &Config, distro: Option<&str>) -> Result<()> {
+    let distro_id = match distro {
+        Some(id) => id.to_string(),
+        None => current_distro(config)?,
+    };
+    for path in paths {
+        let manifest = manifest::load(Path::new(path))?;
+        config.check_target(&manifest)?;
+        let validation = validation_config(&manifest, config)?;
+        for module in registry::all_modules() {
+            module
+                .plan(&distro_id, &manifest, &validation)
+                .with_context(|| format!("validating {path} (module {})", module.name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// A config whose target is resolved for one manifest. When the account does
+/// not exist yet — a later manifest may target one the first manifest creates —
+/// a synthetic target lets the templates render during validation; the apply
+/// pass resolves the real account afterwards.
+fn validation_config(manifest: &manifest::Manifest, config: &Config) -> Result<Config> {
+    let mut validation = config.clone();
+    validation.resolved_target = match config.target(manifest) {
+        Ok(target) => target,
+        Err(_) if config.target_name(manifest).is_some() => {
+            let name = config
+                .target_name(manifest)
+                .expect("target_name is Some when the guard matched")
+                .to_string();
+            Some(TargetUser {
+                name: name.clone(),
+                uid: 0,
+                home: PathBuf::from(format!("/home/{name}")),
+            })
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(validation)
 }
 
 /// `target_user` writes root-owned system paths and calls `runuser`, so
@@ -221,10 +267,11 @@ fn check(path: &str, distro: Option<&str>, config: &Config) -> Result<()> {
         Some(id) => id.to_string(),
         None => current_distro(config)?,
     };
+    let validation = validation_config(&manifest, config)?;
 
     let mut failed = false;
     for module in registry::all_modules() {
-        match module.plan(&distro_id, &manifest, config) {
+        match module.plan(&distro_id, &manifest, &validation) {
             Ok(plan) => println!("{}: OK ({} step(s))", module.name(), plan.steps.len()),
             Err(e) => {
                 eprintln!("{}: ERROR: {e:#}", module.name());
@@ -319,6 +366,48 @@ mod tests {
     }
 
     #[test]
+    fn validate_plans_uses_a_synthetic_target_for_an_unknown_account() {
+        let path = temp_manifest(
+            "preflight-synthetic",
+            r#"
+target_user = "isetup-preflight-unknown"
+
+[[quadlet]]
+name = "app"
+template = "app.unit"
+image = "docker.io/library/alpine@sha256:0123456789abcdef"
+"#,
+        );
+        let paths = vec![path.to_string_lossy().into_owned()];
+        validate_plans(&paths, &Config::default(), Some("fedora")).unwrap();
+    }
+
+    #[test]
+    fn validate_plans_rejects_a_later_bad_template() {
+        let first = temp_manifest("preflight-first", "[packages]\ninstall = [\"git\"]\n");
+        let second = temp_manifest(
+            "preflight-second",
+            r#"
+[[quadlet]]
+name = "app"
+template = "missing-preflight.unit"
+image = "docker.io/library/alpine@sha256:0123456789abcdef"
+"#,
+        );
+        let paths = vec![
+            first.to_string_lossy().into_owned(),
+            second.to_string_lossy().into_owned(),
+        ];
+        let error = validate_plans(&paths, &Config::default(), Some("fedora")).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(second.to_string_lossy().as_ref()),
+            "{message}"
+        );
+        assert!(message.contains("missing-preflight.unit"), "{message}");
+    }
+
+    #[test]
     fn preflight_rejects_a_rootful_target() {
         let path = temp_manifest("preflight-rootful", "target_user = \"root\"\n");
         let paths = vec![path.to_string_lossy().into_owned()];
@@ -332,6 +421,22 @@ mod tests {
     #[test]
     fn check_ok_on_empty_manifest() {
         let path = temp_manifest("empty", "");
+        assert!(check(path.to_str().unwrap(), Some("fedora"), &Config::default()).is_ok());
+    }
+
+    #[test]
+    fn check_accepts_a_target_created_by_a_later_manifest() {
+        let path = temp_manifest(
+            "check-synthetic",
+            r#"
+target_user = "isetup-preflight-unknown"
+
+[[quadlet]]
+name = "app"
+template = "app.unit"
+image = "docker.io/library/alpine@sha256:0123456789abcdef"
+"#,
+        );
         assert!(check(path.to_str().unwrap(), Some("fedora"), &Config::default()).is_ok());
     }
 
