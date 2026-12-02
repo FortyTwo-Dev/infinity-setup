@@ -377,6 +377,7 @@ fn render_template(
             description,
             dest,
             content,
+            block: item.get("block").cloned(),
             mode: item.get("mode").cloned(),
             owner: item.get("owner").cloned(),
             sudo: verb.sudo,

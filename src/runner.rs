@@ -34,14 +34,27 @@ fn write_step(step: &WriteStep) -> Result<()> {
         }
     }
 
+    let content = match &step.block {
+        Some(block) => {
+            let existing = fs::read_to_string(dest).unwrap_or_default();
+            merge_block(&existing, block, &step.content)
+                .with_context(|| format!("merging block `{block}` in {}", dest.display()))?
+        }
+        None => step.content.clone(),
+    };
+    let label = match &step.block {
+        Some(block) => format!("block {block} in {}", step.dest),
+        None => step.dest.clone(),
+    };
+
     let unchanged = fs::read_to_string(dest)
-        .map(|current| current == step.content)
+        .map(|current| current == content)
         .unwrap_or(false);
     if unchanged {
-        println!("> {} (unchanged {})", step.description, step.dest);
+        println!("> {} (unchanged {label})", step.description);
     } else {
-        println!("> {} (write {})", step.description, step.dest);
-        fs::write(dest, &step.content).with_context(|| format!("writing {}", dest.display()))?;
+        println!("> {} (write {label})", step.description);
+        fs::write(dest, &content).with_context(|| format!("writing {}", dest.display()))?;
     }
 
     if let Some(mode) = &step.mode {
@@ -59,6 +72,52 @@ fn write_step(step: &WriteStep) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// Merge a managed block into an existing file (ADR-0016): replace the lines
+/// between the markers, append the block when the file has none, and refuse a
+/// half-present or inverted pair instead of guessing.
+fn merge_block(existing: &str, name: &str, body: &str) -> Result<String> {
+    let begin = format!("# BEGIN infinity-setup:{name}");
+    let end = format!("# END infinity-setup:{name}");
+    let lines: Vec<&str> = existing.lines().collect();
+    let begin_idx = lines.iter().position(|line| line.trim() == begin);
+    let end_idx = lines.iter().position(|line| line.trim() == end);
+
+    let mut out = String::new();
+    match (begin_idx, end_idx) {
+        (Some(begin_idx), Some(end_idx)) if begin_idx < end_idx => {
+            for line in &lines[..begin_idx] {
+                out.push_str(line);
+                out.push('\n');
+            }
+            out.push_str(&begin);
+            out.push('\n');
+            out.push_str(body.trim_end_matches('\n'));
+            out.push('\n');
+            out.push_str(&end);
+            out.push('\n');
+            for line in &lines[end_idx + 1..] {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        (Some(_), Some(_)) => anyhow::bail!("infinity-setup:{name} markers are out of order"),
+        (None, None) => {
+            out.push_str(existing);
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&begin);
+            out.push('\n');
+            out.push_str(body.trim_end_matches('\n'));
+            out.push('\n');
+            out.push_str(&end);
+            out.push('\n');
+        }
+        _ => anyhow::bail!("only one infinity-setup:{name} marker is present"),
+    }
+    Ok(out)
 }
 
 /// The ancestors of `path` that do not exist yet, deepest first: the runner
@@ -200,6 +259,7 @@ mod tests {
             description: "write".into(),
             dest: dest.to_string_lossy().into_owned(),
             content: "hello".into(),
+            block: None,
             mode: None,
             owner: None,
             sudo: false,
@@ -265,6 +325,7 @@ mod tests {
             description: "write".into(),
             dest: dest.to_string_lossy().into_owned(),
             content: "hello".into(),
+            block: None,
             mode: None,
             owner: None,
             sudo: false,
@@ -275,12 +336,14 @@ mod tests {
         // The file is read-only: an unchanged write must not try to write it.
         let same = WriteStep {
             content: "hello".into(),
+            block: None,
             ..first.clone()
         };
         write_step(&same).unwrap();
 
         let different = WriteStep {
             content: "bye".into(),
+            block: None,
             ..first
         };
         assert!(write_step(&different).is_err());
@@ -294,6 +357,7 @@ mod tests {
             description: "write".into(),
             dest: dest.to_string_lossy().into_owned(),
             content: "hello".into(),
+            block: None,
             mode: None,
             owner: None,
             sudo: false,
@@ -306,5 +370,74 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o755);
+    }
+
+    #[test]
+    fn merge_block_appends_when_absent() {
+        let out = merge_block("# hosts\n", "apps", "10.0.0.5 traefik\n").unwrap();
+        assert_eq!(
+            out,
+            "# hosts\n# BEGIN infinity-setup:apps\n10.0.0.5 traefik\n# END infinity-setup:apps\n"
+        );
+    }
+
+    #[test]
+    fn merge_block_replaces_an_existing_block() {
+        let existing =
+            "# hosts\n# BEGIN infinity-setup:apps\nold\n# END infinity-setup:apps\ntail\n";
+        let out = merge_block(existing, "apps", "new\n").unwrap();
+        assert_eq!(
+            out,
+            "# hosts\n# BEGIN infinity-setup:apps\nnew\n# END infinity-setup:apps\ntail\n"
+        );
+    }
+
+    #[test]
+    fn merge_block_rejects_one_marker() {
+        assert!(merge_block("# BEGIN infinity-setup:apps\nx\n", "apps", "y").is_err());
+    }
+
+    #[test]
+    fn merge_block_rejects_out_of_order_markers() {
+        assert!(
+            merge_block(
+                "# END infinity-setup:apps\n# BEGIN infinity-setup:apps\n",
+                "apps",
+                "y"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn write_step_merges_a_block_and_preserves_the_rest() {
+        let base = temp_dir("write-block");
+        let dest = base.join("hosts");
+        std::fs::write(&dest, "127.0.0.1 localhost\n").unwrap();
+        let step = WriteStep {
+            description: "block".into(),
+            dest: dest.to_string_lossy().into_owned(),
+            content: "10.0.0.5 traefik".into(),
+            block: Some("apps".into()),
+            mode: None,
+            owner: None,
+            sudo: false,
+        };
+        write_step(&step).unwrap();
+
+        let content = std::fs::read_to_string(&dest).unwrap();
+        assert!(content.starts_with("127.0.0.1 localhost\n"));
+        assert!(content.contains(
+            "# BEGIN infinity-setup:apps\n10.0.0.5 traefik\n# END infinity-setup:apps\n"
+        ));
+
+        let replaced = WriteStep {
+            content: "10.0.0.6 traefik".into(),
+            ..step
+        };
+        write_step(&replaced).unwrap();
+        let content = std::fs::read_to_string(&dest).unwrap();
+        assert!(content.contains("10.0.0.6 traefik"));
+        assert!(!content.contains("10.0.0.5"));
     }
 }

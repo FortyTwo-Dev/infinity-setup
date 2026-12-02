@@ -72,9 +72,11 @@ mod tests {
             source: source.map(str::to_string),
             dest: dest.to_string(),
             content: None,
+            managed_block: None,
             op,
             mode: mode.map(str::to_string),
             owner: owner.map(str::to_string),
+            recursive: false,
         }
     }
 
@@ -384,5 +386,77 @@ owner = "root"
     fn content_with_non_default_op_fails_at_parse() {
         let content = "[[file]]\nop = \"move\"\ndest = \"/b\"\ncontent = \"x\"\n";
         assert!(crate::manifest::parse(content).is_err());
+    }
+
+    #[test]
+    fn remove_entry_renders_rm_f() {
+        let module = FileModule;
+        let manifest =
+            crate::manifest::parse("[[file]]\nop = \"remove\"\ndest = \"/tmp/a\"\n").unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(cmd(&plan.steps[0]).argv, vec!["rm", "-f", "--", "/tmp/a"]);
+        assert!(cmd(&plan.steps[0]).sudo);
+    }
+
+    #[test]
+    fn remove_dir_entry_renders_rm_rf() {
+        let module = FileModule;
+        let manifest =
+            crate::manifest::parse("[[file]]\nop = \"remove-dir\"\ndest = \"/tmp/dir\"\n").unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["rm", "-rf", "--", "/tmp/dir"]
+        );
+        assert!(cmd(&plan.steps[0]).sudo);
+    }
+
+    #[test]
+    fn managed_block_entry_yields_a_block_write() {
+        let module = FileModule;
+        let manifest = crate::manifest::parse(
+            "[[file]]\ndest = \"/etc/hosts\"\nmanaged_block = \"apps\"\ncontent = \"10.0.0.5 traefik\"\n",
+        )
+        .unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        let write = write(&plan.steps[0]);
+        assert_eq!(write.dest, "/etc/hosts");
+        assert_eq!(write.block.as_deref(), Some("apps"));
+        assert_eq!(write.content, "10.0.0.5 traefik");
+    }
+
+    #[test]
+    fn recursive_mode_and_owner_use_the_recursive_verbs() {
+        let module = FileModule;
+        let manifest = crate::manifest::parse(
+            "[[file]]\nsource = \"/a\"\ndest = \"/b\"\nmode = \"600\"\nowner = \"appmgr\"\nrecursive = true\n",
+        )
+        .unwrap();
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 3);
+        assert_eq!(
+            cmd(&plan.steps[1]).argv,
+            vec!["chmod", "-R", "--", "600", "/b"]
+        );
+        assert_eq!(
+            cmd(&plan.steps[2]).argv,
+            vec!["chown", "-Rh", "--", "appmgr", "/b"]
+        );
+        assert!(cmd(&plan.steps[2]).sudo);
     }
 }

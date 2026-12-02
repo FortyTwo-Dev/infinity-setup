@@ -45,6 +45,9 @@ pub struct WriteStep {
     pub description: String,
     pub dest: String,
     pub content: String,
+    /// Managed block name when this write replaces a marked block; `content` is
+    /// then the block body, not the whole file.
+    pub block: Option<String>,
     pub mode: Option<String>,
     pub owner: Option<String>,
     pub sudo: bool,
@@ -82,7 +85,10 @@ impl fmt::Display for PlanStep {
             PlanStep::Write(write) => {
                 let sudo = if write.sudo { " [sudo]" } else { "" };
                 writeln!(f, "  - {}{}", write.description, sudo)?;
-                writeln!(f, "      write {}", write.dest)
+                match &write.block {
+                    Some(block) => writeln!(f, "      block {block} in {}", write.dest),
+                    None => writeln!(f, "      write {}", write.dest),
+                }
             }
         }
     }
@@ -153,6 +159,7 @@ mod tests {
             description: "Write unit".into(),
             dest: "/tmp/x.unit".into(),
             content: "[Unit]".into(),
+            block: None,
             mode: Some("644".into()),
             owner: None,
             sudo: false,
@@ -171,6 +178,7 @@ mod tests {
             description: "Traefik socket unit".into(),
             dest: "/home/u/.config/containers/systemd/traefik.socket".into(),
             content: String::new(),
+            block: None,
             mode: None,
             owner: None,
             sudo: false,

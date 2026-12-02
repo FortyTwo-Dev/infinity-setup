@@ -46,9 +46,14 @@ pub struct FileEntry {
     /// Inline file content, mutually exclusive with `source` and only valid
     /// with the default `copy` op; rendered as a `write` step.
     pub content: Option<String>,
+    /// Managed block name; `content` is the block body. Mutually exclusive with
+    /// `source` and rendered as a `block` step.
+    pub managed_block: Option<String>,
     pub op: FileOp,
     pub mode: Option<String>,
     pub owner: Option<String>,
+    /// Apply mode/owner recursively (`chmod -R` / `chown -Rh`).
+    pub recursive: bool,
 }
 
 /// Filesystem operation of a `[[file]]` entry, mapped to a contract verb.
@@ -60,6 +65,11 @@ pub enum FileOp {
     Move,
     Symlink,
     Mkdir,
+    /// Remove a file or symlink (`rm -f`).
+    Remove,
+    /// Remove a directory recursively (`rm -rf`).
+    #[serde(rename = "remove-dir")]
+    RemoveDir,
 }
 
 impl FileOp {
@@ -70,8 +80,18 @@ impl FileOp {
             FileOp::Move => "move",
             FileOp::Symlink => "symlink",
             FileOp::Mkdir => "mkdir",
+            FileOp::Remove => "remove",
+            FileOp::RemoveDir => "remove-dir",
         }
     }
+}
+
+/// Whether a `[[quadlet]]` entry is deployed or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuadletState {
+    #[default]
+    Present,
+    Absent,
 }
 
 /// One `[[quadlet]]` entry: a containerized service deployed as quadlet unit
@@ -82,6 +102,9 @@ pub struct QuadletEntry {
     pub name: String,
     pub template: String,
     pub image: String,
+    /// `Present` (default) deploys the units; `Absent` leaves the removal to
+    /// the cleanup module, after systemd stops the unit.
+    pub state: QuadletState,
     /// Socket-activation listeners, e.g. `"8080"`, `"8443/tcp"`, `"8443/udp"`.
     pub socket: Vec<String>,
     /// Host:container port publications, e.g. `"8080:8080"`.
@@ -198,13 +221,16 @@ fn render_listen_lines(socket: &[String]) -> String {
 
 /// Validate a raw quadlet entry: unit name charset, digest-pinned image,
 /// socket entries as `port[/tcp|/udp]`.
-fn validate_quadlet(name: &str, image: &str, socket: &[String]) -> Result<()> {
+fn validate_quadlet(name: &str, image: &str, socket: &[String], state: QuadletState) -> Result<()> {
     if name.is_empty()
         || !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     {
         bail!("invalid quadlet unit name: `{name}` (expected [a-zA-Z0-9_.-]+)");
+    }
+    if state == QuadletState::Absent {
+        return Ok(());
     }
     if !image.contains("@sha256:") {
         bail!(
@@ -227,6 +253,17 @@ fn validate_quadlet(name: &str, image: &str, socket: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Parse the `state` of a `[[quadlet]]` entry: `present` (default) or `absent`.
+fn parse_quadlet_state(name: &str, raw: Option<&str>) -> Result<QuadletState> {
+    match raw {
+        None | Some("present") => Ok(QuadletState::Present),
+        Some("absent") => Ok(QuadletState::Absent),
+        Some(other) => {
+            bail!("quadlet `{name}`: unknown state `{other}` (expected present or absent)")
+        }
+    }
 }
 
 /// Validate the item fields whose meaning the module knows, whatever the verb
@@ -402,17 +439,21 @@ struct RawFile {
     source: Option<String>,
     dest: String,
     content: Option<String>,
+    managed_block: Option<String>,
     #[serde(default)]
     op: FileOp,
     mode: Option<String>,
     owner: Option<String>,
+    #[serde(default)]
+    recursive: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawQuadlet {
     name: String,
     template: Option<String>,
-    image: String,
+    image: Option<String>,
+    state: Option<String>,
     #[serde(default)]
     socket: Vec<String>,
     #[serde(default)]
@@ -533,18 +574,26 @@ pub fn parse(content: &str) -> Result<Manifest> {
     for f in &raw.file {
         let source = f.source.as_ref().map(|s| stencil.resolve(s)).transpose()?;
         let content = f.content.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        let managed_block = f
+            .managed_block
+            .as_ref()
+            .map(|s| stencil.resolve(s))
+            .transpose()?;
         let dest = stencil.resolve(&f.dest)?;
-        validate_file_entry(&f.op, source.as_deref(), content.as_deref(), &dest)?;
         let mode = f.mode.as_ref().map(|s| stencil.resolve(s)).transpose()?;
         let owner = f.owner.as_ref().map(|s| stencil.resolve(s)).transpose()?;
-        files.push(FileEntry {
+        let entry = FileEntry {
             source,
             dest,
             content,
+            managed_block,
             op: f.op,
             mode,
             owner,
-        });
+            recursive: f.recursive,
+        };
+        validate_file_entry(&entry)?;
+        files.push(entry);
     }
 
     // Quadlet entries resolve last: they may reference download dests too.
@@ -556,16 +605,28 @@ pub fn parse(content: &str) -> Result<Manifest> {
             .map(|t| stencil.resolve(&t))
             .transpose()?
             .unwrap_or_else(|| format!("{}.unit", q.name));
-        let image = stencil.resolve(&q.image)?;
+        let state = parse_quadlet_state(&q.name, q.state.as_deref())?;
+        let image = q
+            .image
+            .as_ref()
+            .map(|image| stencil.resolve(image))
+            .transpose()?;
+        let image = match state {
+            QuadletState::Present => {
+                image.ok_or_else(|| anyhow!("quadlet `{}`: `image` is required", q.name))?
+            }
+            QuadletState::Absent => image.unwrap_or_default(),
+        };
         let socket = resolve_list(&stencil, &q.socket)?;
         let publish = resolve_list(&stencil, &q.publish)?;
         let volume = resolve_list(&stencil, &q.volume)?;
         let env_file = resolve_list(&stencil, &q.env_file)?;
-        validate_quadlet(&q.name, &image, &socket)?;
+        validate_quadlet(&q.name, &image, &socket, state)?;
         quadlets.push(QuadletEntry {
             name: q.name.clone(),
             template,
             image,
+            state,
             socket,
             publish,
             volume,
@@ -675,29 +736,66 @@ fn item_from_table(
 /// Validate a raw file entry: `content` and `source` are mutually exclusive,
 /// `content` requires the default `copy` op, a `mkdir` entry takes no
 /// `source`, and every other op requires a `source`.
-fn validate_file_entry(
-    op: &FileOp,
-    source: Option<&str>,
-    content: Option<&str>,
-    dest: &str,
-) -> Result<()> {
-    if source.is_some() && content.is_some() {
+fn validate_file_entry(entry: &FileEntry) -> Result<()> {
+    let dest = &entry.dest;
+    let op = entry.op;
+    if entry.source.is_some() && entry.content.is_some() {
         bail!("file entry for `{dest}`: `source` and `content` are mutually exclusive");
     }
-    if content.is_some() && *op != FileOp::Copy {
+    if entry.source.is_some() && entry.managed_block.is_some() {
+        bail!("file entry for `{dest}`: `source` and `managed_block` are mutually exclusive");
+    }
+    if let Some(name) = &entry.managed_block {
+        if entry.content.is_none() {
+            bail!("file entry for `{dest}`: `managed_block` requires `content`");
+        }
+        if op != FileOp::Copy {
+            bail!(
+                "file entry for `{dest}` with `managed_block` must use the default op `copy` (got `{}`)",
+                op.verb()
+            );
+        }
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            bail!("invalid managed block name: `{name}` (expected [a-zA-Z0-9_.-]+)");
+        }
+        if entry.recursive {
+            bail!("file entry for `{dest}`: `managed_block` cannot be recursive");
+        }
+    }
+    if entry.content.is_some() && op != FileOp::Copy {
         bail!(
             "file entry for `{dest}` with `content` must use the default op `copy` (got `{}`)",
             op.verb()
         );
     }
+    if entry.recursive && entry.mode.is_none() && entry.owner.is_none() {
+        bail!("file entry for `{dest}`: `recursive` requires `mode` or `owner`");
+    }
+    if matches!(op, FileOp::Remove | FileOp::RemoveDir)
+        && (entry.source.is_some()
+            || entry.content.is_some()
+            || entry.managed_block.is_some()
+            || entry.mode.is_some()
+            || entry.owner.is_some()
+            || entry.recursive)
+    {
+        bail!(
+            "file entry for `{dest}` with op `{}` takes only `dest`",
+            op.verb()
+        );
+    }
     match op {
-        FileOp::Mkdir if source.is_some() => {
+        FileOp::Mkdir if entry.source.is_some() => {
             bail!("mkdir entry for `{dest}` must not have a `source`")
         }
-        FileOp::Copy if source.is_none() && content.is_none() => {
+        FileOp::Copy if entry.source.is_none() && entry.content.is_none() => {
             bail!("file entry for `{dest}` with op `copy` requires a `source` or `content`")
         }
-        FileOp::Move | FileOp::Symlink if source.is_none() => {
+        FileOp::Move | FileOp::Symlink if entry.source.is_none() => {
             bail!(
                 "file entry for `{dest}` with op `{}` requires a `source`",
                 op.verb()
@@ -797,7 +895,13 @@ impl Manifest {
     pub fn file_items(&self) -> BTreeMap<String, Vec<BTreeMap<String, String>>> {
         let mut groups: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
         for f in &self.files {
-            if let Some(content) = &f.content {
+            if let Some(name) = &f.managed_block {
+                let mut item = BTreeMap::new();
+                item.insert("dest".to_string(), f.dest.clone());
+                item.insert("content".to_string(), f.content.clone().unwrap_or_default());
+                item.insert("block".to_string(), name.clone());
+                groups.entry("block".to_string()).or_default().push(item);
+            } else if let Some(content) = &f.content {
                 let mut item = BTreeMap::new();
                 item.insert("dest".to_string(), f.dest.clone());
                 item.insert("content".to_string(), content.clone());
@@ -818,13 +922,23 @@ impl Manifest {
                 let mut item = BTreeMap::new();
                 item.insert("dest".to_string(), f.dest.clone());
                 item.insert("mode".to_string(), mode.clone());
-                groups.entry("mode".to_string()).or_default().push(item);
+                let verb = if f.recursive {
+                    "mode-recursive"
+                } else {
+                    "mode"
+                };
+                groups.entry(verb.to_string()).or_default().push(item);
             }
             if let Some(owner) = &f.owner {
                 let mut item = BTreeMap::new();
                 item.insert("dest".to_string(), f.dest.clone());
                 item.insert("owner".to_string(), owner.clone());
-                groups.entry("owner".to_string()).or_default().push(item);
+                let verb = if f.recursive {
+                    "owner-recursive"
+                } else {
+                    "owner"
+                };
+                groups.entry(verb.to_string()).or_default().push(item);
             }
         }
         groups
@@ -1829,6 +1943,85 @@ label = "lab"
     fn empty_firewalld_section_is_empty_map() {
         let manifest = parse("[firewalld]\n").unwrap();
         assert!(manifest.firewalld.is_empty());
+    }
+
+    #[test]
+    fn parses_remove_ops() {
+        let manifest = crate::manifest::parse(
+            "[[file]]\nop = \"remove\"\ndest = \"/tmp/a\"\n\n[[file]]\nop = \"remove-dir\"\ndest = \"/tmp/b\"\n",
+        )
+        .unwrap();
+        let groups = manifest.file_items();
+        assert_eq!(groups["remove"][0]["dest"], "/tmp/a");
+        assert_eq!(groups["remove-dir"][0]["dest"], "/tmp/b");
+    }
+
+    #[test]
+    fn remove_op_rejects_other_fields() {
+        let content = "[[file]]\nop = \"remove\"\ndest = \"/tmp/a\"\nmode = \"600\"\n";
+        assert!(crate::manifest::parse(content).is_err());
+    }
+
+    #[test]
+    fn managed_block_goes_to_the_block_group() {
+        let manifest = crate::manifest::parse(
+            "[[file]]\ndest = \"/etc/hosts\"\nmanaged_block = \"apps\"\ncontent = \"10.0.0.5 traefik\"\n",
+        )
+        .unwrap();
+        let groups = manifest.file_items();
+        let item = &groups["block"][0];
+        assert_eq!(item["dest"], "/etc/hosts");
+        assert_eq!(item["block"], "apps");
+        assert_eq!(item["content"], "10.0.0.5 traefik");
+    }
+
+    #[test]
+    fn managed_block_requires_content_and_a_valid_name() {
+        let without_content = "[[file]]\ndest = \"/etc/hosts\"\nmanaged_block = \"apps\"\n";
+        assert!(crate::manifest::parse(without_content).is_err());
+        let bad_name =
+            "[[file]]\ndest = \"/etc/hosts\"\nmanaged_block = \"a b\"\ncontent = \"x\"\n";
+        assert!(crate::manifest::parse(bad_name).is_err());
+        let with_source = "[[file]]\nsource = \"/a\"\ndest = \"/etc/hosts\"\nmanaged_block = \"apps\"\ncontent = \"x\"\n";
+        assert!(crate::manifest::parse(with_source).is_err());
+    }
+
+    #[test]
+    fn recursive_moves_mode_and_owner_to_the_recursive_verbs() {
+        let manifest = crate::manifest::parse(
+            "[[file]]\nsource = \"/a\"\ndest = \"/b\"\nmode = \"600\"\nowner = \"appmgr\"\nrecursive = true\n",
+        )
+        .unwrap();
+        let groups = manifest.file_items();
+        assert_eq!(groups["mode-recursive"][0]["mode"], "600");
+        assert_eq!(groups["owner-recursive"][0]["owner"], "appmgr");
+        assert!(!groups.contains_key("mode"));
+        assert!(!groups.contains_key("owner"));
+    }
+
+    #[test]
+    fn recursive_requires_mode_or_owner() {
+        let content = "[[file]]\nsource = \"/a\"\ndest = \"/b\"\nrecursive = true\n";
+        assert!(crate::manifest::parse(content).is_err());
+    }
+
+    #[test]
+    fn quadlet_absent_state_parses_without_an_image() {
+        let manifest =
+            crate::manifest::parse("[[quadlet]]\nname = \"app\"\nstate = \"absent\"\n").unwrap();
+        assert_eq!(manifest.quadlets[0].state, QuadletState::Absent);
+        assert_eq!(manifest.quadlets[0].image, "");
+    }
+
+    #[test]
+    fn quadlet_present_requires_an_image() {
+        assert!(crate::manifest::parse("[[quadlet]]\nname = \"app\"\n").is_err());
+    }
+
+    #[test]
+    fn quadlet_unknown_state_is_rejected() {
+        let content = "[[quadlet]]\nname = \"app\"\nstate = \"gone\"\n";
+        assert!(crate::manifest::parse(content).is_err());
     }
 
     #[test]
