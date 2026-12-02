@@ -4,6 +4,7 @@ pub mod download;
 pub mod extract;
 pub mod file;
 pub mod firewalld;
+pub mod git;
 pub mod packages;
 pub mod probe;
 pub mod quadlet;

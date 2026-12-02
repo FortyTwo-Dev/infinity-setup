@@ -23,3 +23,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0016](./ADR-0016-file-lifecycle.md) | File lifecycle and unit cleanup | Proposed |
 | [ADR-0017](./ADR-0017-strict-probe.md) | Strict probe module | Proposed |
 | [ADR-0018](./ADR-0018-command-module.md) | Constrained command module | Proposed |
+| [ADR-0019](./ADR-0019-git-module.md) | Git module | Proposed |
