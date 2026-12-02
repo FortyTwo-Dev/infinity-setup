@@ -11,11 +11,13 @@ systemctl daemon-reload
 # @verb: enable
 # @description: Enable system units
 # @requires: sudo
+# @unless: systemctl is-enabled @{packages}
 systemctl enable @{packages}
 
 # @verb: start
 # @description: Start system units
 # @requires: sudo
+# @unless: systemctl is-active @{packages}
 systemctl start @{packages}
 
 # @verb: restart

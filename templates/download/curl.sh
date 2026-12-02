@@ -3,6 +3,7 @@
 
 # @verb: fetch
 # @description: Download file
+# @creates: @{dest}
 curl -fSL -o '@{dest}' '@{url}'
 
 # @verb: verify
