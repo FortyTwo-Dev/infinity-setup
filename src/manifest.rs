@@ -178,10 +178,19 @@ pub struct CommandEntry {
     pub unless: Option<Vec<String>>,
 }
 
-/// One `[[probe]]` verification (ADR-0017). String fields are resolved at parse
-/// time; an entry that fails at apply stops the run.
+/// One `[[probe]]` verification (ADR-0017, ADR-0023). String fields are
+/// resolved at parse time; an entry that fails at apply stops the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProbeEntry {
+pub struct ProbeEntry {
+    pub kind: ProbeEntryKind,
+    /// Retries after the first attempt.
+    pub retries: u32,
+    /// Seconds between attempts.
+    pub delay: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeEntryKind {
     Systemd {
         unit: String,
         enabled: bool,
@@ -194,6 +203,7 @@ pub enum ProbeEntry {
     Http {
         url: String,
         timeout: u64,
+        cacert: Option<String>,
     },
     Dns {
         name: String,
@@ -206,6 +216,14 @@ pub enum ProbeEntry {
     },
     Container {
         name: String,
+    },
+    Tls {
+        host: String,
+        port: u16,
+        servername: String,
+        cacert: Option<String>,
+        timeout: u64,
+        min_days: u64,
     },
 }
 
@@ -842,10 +860,21 @@ struct RawHealthcheck {
     start_period: Option<String>,
 }
 
-/// One `[[probe]]` entry, tagged by `kind` (ADR-0017).
+/// One `[[probe]]` entry, tagged by `kind` (ADR-0017), with the retry fields
+/// shared by every kind (ADR-0023).
+#[derive(Debug, Clone, Deserialize)]
+struct RawProbe {
+    #[serde(flatten)]
+    kind: RawProbeKind,
+    #[serde(default = "default_probe_retries")]
+    retries: u32,
+    #[serde(default = "default_probe_delay")]
+    delay: u64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-enum RawProbe {
+enum RawProbeKind {
     Systemd {
         unit: String,
         #[serde(default)]
@@ -861,6 +890,7 @@ enum RawProbe {
         url: String,
         #[serde(default = "default_probe_timeout")]
         timeout: u64,
+        cacert: Option<String>,
     },
     Dns {
         name: String,
@@ -872,10 +902,32 @@ enum RawProbe {
     Container {
         name: String,
     },
+    Tls {
+        host: String,
+        port: u16,
+        servername: Option<String>,
+        cacert: Option<String>,
+        #[serde(default = "default_probe_timeout")]
+        timeout: u64,
+        #[serde(default = "default_probe_min_days")]
+        min_days: u64,
+    },
 }
 
 fn default_probe_timeout() -> u64 {
     5
+}
+
+fn default_probe_retries() -> u32 {
+    5
+}
+
+fn default_probe_delay() -> u64 {
+    1
+}
+
+fn default_probe_min_days() -> u64 {
+    30
 }
 
 /// One `[[command]]` entry (ADR-0018): an explicit argv, never a shell string.
@@ -1147,18 +1199,18 @@ pub fn parse(content: &str) -> Result<Manifest> {
 fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>> {
     raw.iter()
         .map(|probe| {
-            let entry = match probe {
-                RawProbe::Systemd { unit, enabled } => {
+            let kind = match &probe.kind {
+                RawProbeKind::Systemd { unit, enabled } => {
                     let unit = stencil.resolve(unit)?;
                     if unit.is_empty() {
                         bail!("systemd probe: `unit` must not be empty");
                     }
-                    ProbeEntry::Systemd {
+                    ProbeEntryKind::Systemd {
                         unit,
                         enabled: *enabled,
                     }
                 }
-                RawProbe::Tcp {
+                RawProbeKind::Tcp {
                     host,
                     port,
                     timeout,
@@ -1167,59 +1219,114 @@ fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>>
                     if host.is_empty() || *port == 0 || *timeout == 0 {
                         bail!("tcp probe: `host`, `port` and `timeout` must be set (port and timeout > 0)");
                     }
-                    ProbeEntry::Tcp {
+                    ProbeEntryKind::Tcp {
                         host,
                         port: *port,
                         timeout: *timeout,
                     }
                 }
-                RawProbe::Http { url, timeout } => {
+                RawProbeKind::Http {
+                    url,
+                    timeout,
+                    cacert,
+                } => {
                     let url = stencil.resolve(url)?;
                     if !(url.starts_with("http://") || url.starts_with("https://"))
                         || *timeout == 0
                     {
                         bail!("http probe: `url` must start with http:// or https:// and `timeout` must be > 0");
                     }
-                    ProbeEntry::Http {
+                    let cacert = cacert
+                        .as_ref()
+                        .map(|cacert| stencil.resolve(cacert))
+                        .transpose()?;
+                    if let Some(cacert) = &cacert
+                        && cacert.is_empty()
+                    {
+                        bail!("http probe for `{url}`: `cacert` must not be empty");
+                    }
+                    ProbeEntryKind::Http {
                         url,
                         timeout: *timeout,
+                        cacert,
                     }
                 }
-                RawProbe::Dns { name } => {
+                RawProbeKind::Dns { name } => {
                     let name = stencil.resolve(name)?;
                     if name.is_empty() {
                         bail!("dns probe: `name` must not be empty");
                     }
-                    ProbeEntry::Dns { name }
+                    ProbeEntryKind::Dns { name }
                 }
-                RawProbe::Firewall { port, service } => match (port, service) {
+                RawProbeKind::Firewall { port, service } => match (port, service) {
                     (Some(port), None) => {
                         let port = stencil.resolve(port)?;
                         if port.is_empty() {
                             bail!("firewall probe: `port` must not be empty");
                         }
-                        ProbeEntry::FirewallPort { port }
+                        ProbeEntryKind::FirewallPort { port }
                     }
                     (None, Some(service)) => {
                         let service = stencil.resolve(service)?;
                         if service.is_empty() {
                             bail!("firewall probe: `service` must not be empty");
                         }
-                        ProbeEntry::FirewallService { service }
+                        ProbeEntryKind::FirewallService { service }
                     }
                     _ => bail!(
                         "firewall probe: exactly one of `port` or `service` is required"
                     ),
                 },
-                RawProbe::Container { name } => {
+                RawProbeKind::Container { name } => {
                     let name = stencil.resolve(name)?;
                     if name.is_empty() {
                         bail!("container probe: `name` must not be empty");
                     }
-                    ProbeEntry::Container { name }
+                    ProbeEntryKind::Container { name }
+                }
+                RawProbeKind::Tls {
+                    host,
+                    port,
+                    servername,
+                    cacert,
+                    timeout,
+                    min_days,
+                } => {
+                    let host = stencil.resolve(host)?;
+                    if host.is_empty() || *port == 0 || *timeout == 0 || *min_days == 0 {
+                        bail!("tls probe: `host`, `port`, `timeout` (all non-zero) and `min_days` (greater than 0) are required");
+                    }
+                    let servername = match servername {
+                        Some(servername) => stencil.resolve(servername)?,
+                        None => host.clone(),
+                    };
+                    if servername.is_empty() {
+                        bail!("tls probe: `servername` must not be empty");
+                    }
+                    let cacert = cacert
+                        .as_ref()
+                        .map(|cacert| stencil.resolve(cacert))
+                        .transpose()?;
+                    if let Some(cacert) = &cacert
+                        && cacert.is_empty()
+                    {
+                        bail!("tls probe for `{servername}`: `cacert` must not be empty");
+                    }
+                    ProbeEntryKind::Tls {
+                        host,
+                        port: *port,
+                        servername,
+                        cacert,
+                        timeout: *timeout,
+                        min_days: *min_days,
+                    }
                 }
             };
-            Ok(entry)
+            Ok(ProbeEntry {
+                kind,
+                retries: probe.retries,
+                delay: probe.delay,
+            })
         })
         .collect()
 }
@@ -2908,23 +3015,35 @@ name = "app"
         assert_eq!(manifest.probes.len(), 6);
         assert_eq!(
             manifest.probes[0],
-            ProbeEntry::Systemd {
-                unit: "a.socket".to_string(),
-                enabled: true
+            ProbeEntry {
+                kind: ProbeEntryKind::Systemd {
+                    unit: "a.socket".to_string(),
+                    enabled: true
+                },
+                retries: 5,
+                delay: 1,
             }
         );
         assert_eq!(
             manifest.probes[1],
-            ProbeEntry::Tcp {
-                host: "127.0.0.1".to_string(),
-                port: 443,
-                timeout: 5
+            ProbeEntry {
+                kind: ProbeEntryKind::Tcp {
+                    host: "127.0.0.1".to_string(),
+                    port: 443,
+                    timeout: 5
+                },
+                retries: 5,
+                delay: 1,
             }
         );
         assert_eq!(
             manifest.probes[4],
-            ProbeEntry::FirewallPort {
-                port: "9090/tcp".to_string()
+            ProbeEntry {
+                kind: ProbeEntryKind::FirewallPort {
+                    port: "9090/tcp".to_string()
+                },
+                retries: 5,
+                delay: 1,
             }
         );
     }
@@ -2938,12 +3057,71 @@ name = "app"
             "[[probe]]\nkind = \"firewall\"\n",
             "[[probe]]\nkind = \"unknown\"\n",
             "[[probe]]\nkind = \"systemd\"\n",
+            "[[probe]]\nkind = \"http\"\nurl = \"https://example.com\"\ncacert = \"\"\n",
+            "[[probe]]\nkind = \"tls\"\nhost = \"\"\nport = 443\n",
+            "[[probe]]\nkind = \"tls\"\nhost = \"example.com\"\nport = 0\n",
+            "[[probe]]\nkind = \"tls\"\nhost = \"example.com\"\nport = 443\nservername = \"\"\n",
+            "[[probe]]\nkind = \"tls\"\nhost = \"example.com\"\nport = 443\ncacert = \"\"\n",
+            "[[probe]]\nkind = \"tls\"\nhost = \"example.com\"\nport = 443\nmin_days = 0\n",
         ] {
             assert!(
                 crate::manifest::parse(content).is_err(),
                 "content: {content}"
             );
         }
+    }
+
+    #[test]
+    fn parses_probe_retries_and_tls() {
+        let manifest = crate::manifest::parse(
+            r#"
+[[probe]]
+kind = "tcp"
+host = "127.0.0.1"
+port = 443
+retries = 0
+delay = 2
+
+[[probe]]
+kind = "http"
+url = "https://example.com/health"
+cacert = "/etc/isetup/ca.pem"
+retries = 10
+delay = 3
+
+[[probe]]
+kind = "tls"
+host = "example.com"
+port = 443
+servername = "example.com"
+cacert = "/etc/isetup/ca.pem"
+min_days = 7
+retries = 2
+"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.probes[0].retries, 0);
+        assert_eq!(manifest.probes[0].delay, 2);
+        assert_eq!(
+            manifest.probes[1].kind,
+            ProbeEntryKind::Http {
+                url: "https://example.com/health".to_string(),
+                timeout: 5,
+                cacert: Some("/etc/isetup/ca.pem".to_string()),
+            }
+        );
+        assert_eq!(manifest.probes[1].retries, 10);
+        assert_eq!(
+            manifest.probes[2].kind,
+            ProbeEntryKind::Tls {
+                host: "example.com".to_string(),
+                port: 443,
+                servername: "example.com".to_string(),
+                cacert: Some("/etc/isetup/ca.pem".to_string()),
+                timeout: 5,
+                min_days: 7,
+            }
+        );
     }
 
     #[test]
