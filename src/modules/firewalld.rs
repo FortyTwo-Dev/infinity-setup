@@ -243,6 +243,23 @@ to_port = 8080
     }
 
     #[test]
+    fn query_port_renders_and_accepts_an_absent_code() {
+        let module = FirewalldModule;
+        let manifest = manifest_with("[firewalld]\nquery-port = [\"9090/tcp\"]\n");
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec!["firewall-cmd", "--query-port=9090/tcp"]
+        );
+        assert_eq!(cmd(&plan.steps[0]).allowed_exit_codes, vec![1]);
+        assert!(cmd(&plan.steps[0]).sudo);
+    }
+
+    #[test]
     fn removals_and_services_render_their_value() {
         let module = FirewalldModule;
         let manifest = manifest_with(

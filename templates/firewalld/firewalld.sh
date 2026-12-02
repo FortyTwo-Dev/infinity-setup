@@ -38,3 +38,15 @@ firewall-cmd --permanent --add-rich-rule='@{value}'
 # @description: Reload firewalld to apply the permanent rules
 # @requires: sudo
 firewall-cmd --reload
+
+# @verb: query-port
+# @description: Check whether a port is open
+# @requires: sudo
+# @exit-codes: 1
+firewall-cmd --query-port='@{value}'
+
+# @verb: query-service
+# @description: Check whether a service is allowed
+# @requires: sudo
+# @exit-codes: 1
+firewall-cmd --query-service='@{value}'
