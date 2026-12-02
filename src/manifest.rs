@@ -94,6 +94,23 @@ pub enum QuadletState {
     Absent,
 }
 
+/// One `[[restic]]` entry (ADR-0027): a repository, a password file, backup
+/// paths and an optional retention/timer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResticEntry {
+    pub name: String,
+    pub repository: String,
+    pub password_file: String,
+    pub paths: Vec<String>,
+    pub exclude: Vec<String>,
+    pub keep_daily: Option<u32>,
+    pub keep_weekly: Option<u32>,
+    pub keep_monthly: Option<u32>,
+    pub check: bool,
+    /// systemd `OnCalendar` value; no timer when absent.
+    pub schedule: Option<String>,
+}
+
 /// One `[[tls]]` entry (ADR-0026): a root CA or a leaf certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsKind {
@@ -706,6 +723,8 @@ pub struct Manifest {
     pub git: Vec<GitEntry>,
     /// TLS entries from `[[tls]]` tables (ADR-0026).
     pub tls: Vec<TlsEntry>,
+    /// Restic entries from `[[restic]]` tables (ADR-0027).
+    pub restic: Vec<ResticEntry>,
     /// Podman operations from the `[podman]` section (ADR-0021).
     pub podman: PodmanSpec,
     /// File entries from `[[file]]` tables.
@@ -761,6 +780,8 @@ struct RawManifest {
     git: Vec<RawGit>,
     #[serde(default)]
     tls: Vec<RawTls>,
+    #[serde(default)]
+    restic: Vec<RawRestic>,
     #[serde(default)]
     podman: RawPodman,
     #[serde(default)]
@@ -996,6 +1017,25 @@ struct RawCommand {
     unless: Option<Vec<String>>,
 }
 
+/// One `[[restic]]` entry (ADR-0027).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRestic {
+    name: String,
+    repository: String,
+    password_file: String,
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    keep_daily: Option<u32>,
+    keep_weekly: Option<u32>,
+    keep_monthly: Option<u32>,
+    #[serde(default)]
+    check: bool,
+    schedule: Option<String>,
+}
+
 /// One `[[tls]]` entry (ADR-0026).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1084,6 +1124,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         extracts: Vec::new(),
         git: Vec::new(),
         tls: Vec::new(),
+        restic: Vec::new(),
         podman: PodmanSpec::default(),
         files: Vec::new(),
         quadlets: Vec::new(),
@@ -1130,6 +1171,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
     }
     let git = parse_git(&stencil, &raw.git)?;
     let tls = parse_tls(&stencil, &raw.tls)?;
+    let restic = parse_restic(&stencil, &raw.restic)?;
     let podman = parse_podman(&stencil, &raw.podman)?;
 
     // File entries resolve last: they may reference download dests as well.
@@ -1263,6 +1305,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         extracts,
         git,
         tls,
+        restic,
         podman,
         files,
         quadlets,
@@ -1421,6 +1464,83 @@ fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>>
                 kind,
                 retries: probe.retries,
                 delay: probe.delay,
+            })
+        })
+        .collect()
+}
+
+/// Resolve and validate the `[[restic]]` entries (ADR-0027).
+fn parse_restic(stencil: &Manifest, raw: &[RawRestic]) -> Result<Vec<ResticEntry>> {
+    raw.iter()
+        .map(|entry| {
+            let name = stencil.resolve(&entry.name)?;
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                bail!("invalid restic name: `{name}` (expected [a-zA-Z0-9_.-]+)");
+            }
+            let repository = stencil.resolve(&entry.repository)?;
+            if repository.trim().is_empty() {
+                bail!("restic `{name}`: `repository` must not be empty");
+            }
+            let password_file = stencil.resolve(&entry.password_file)?;
+            if password_file.trim().is_empty() || !Path::new(&password_file).is_absolute() {
+                bail!("restic `{name}`: `password_file` must be an absolute path");
+            }
+            let paths = entry
+                .paths
+                .iter()
+                .map(|path| stencil.resolve(path))
+                .collect::<Result<Vec<_>>>()?;
+            if paths.is_empty() {
+                bail!("restic `{name}`: `paths` must not be empty");
+            }
+            if paths
+                .iter()
+                .any(|path| path.trim().is_empty() || !Path::new(path).is_absolute())
+            {
+                bail!("restic `{name}`: `paths` must be absolute and non-empty");
+            }
+            let exclude = entry
+                .exclude
+                .iter()
+                .map(|pattern| stencil.resolve(pattern))
+                .collect::<Result<Vec<_>>>()?;
+            if exclude.iter().any(|pattern| pattern.trim().is_empty()) {
+                bail!("restic `{name}`: `exclude` entries must not be empty");
+            }
+            for (field, value) in [
+                ("keep_daily", entry.keep_daily),
+                ("keep_weekly", entry.keep_weekly),
+                ("keep_monthly", entry.keep_monthly),
+            ] {
+                if value == Some(0) {
+                    bail!("restic `{name}`: `{field}` must be greater than 0");
+                }
+            }
+            let schedule = entry
+                .schedule
+                .as_ref()
+                .map(|schedule| stencil.resolve(schedule))
+                .transpose()?;
+            if let Some(schedule) = &schedule
+                && schedule.trim().is_empty()
+            {
+                bail!("restic `{name}`: `schedule` must not be empty");
+            }
+            Ok(ResticEntry {
+                name,
+                repository,
+                password_file,
+                paths,
+                exclude,
+                keep_daily: entry.keep_daily,
+                keep_weekly: entry.keep_weekly,
+                keep_monthly: entry.keep_monthly,
+                check: entry.check,
+                schedule,
             })
         })
         .collect()
@@ -3556,6 +3676,79 @@ ref = "main"
         .unwrap();
         assert_eq!(manifest.git[0].dest, "/home/app/src/app");
         assert_eq!(manifest.git[0].reference.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn parses_restic_entries() {
+        let manifest = crate::manifest::parse(
+            r#"
+[[restic]]
+name = "atna"
+repository = "/srv/restic/atna"
+password_file = "/root/restic.pass"
+paths = ["/etc/atna", "/home/appmgr"]
+exclude = ["*.tmp"]
+keep_daily = 7
+keep_weekly = 4
+check = true
+schedule = "daily"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.restic[0],
+            ResticEntry {
+                name: "atna".to_string(),
+                repository: "/srv/restic/atna".to_string(),
+                password_file: "/root/restic.pass".to_string(),
+                paths: vec!["/etc/atna".to_string(), "/home/appmgr".to_string()],
+                exclude: vec!["*.tmp".to_string()],
+                keep_daily: Some(7),
+                keep_weekly: Some(4),
+                keep_monthly: None,
+                check: true,
+                schedule: Some("daily".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_restic_entries() {
+        for content in [
+            "[[restic]]\nname = \"\"\nrepository = \"/r\"\npassword_file = \"/p\"\npaths = [\"/d\"]\n",
+            "[[restic]]\nname = \"x\"\nrepository = \"\"\npassword_file = \"/p\"\npaths = [\"/d\"]\n",
+            "[[restic]]\nname = \"x\"\nrepository = \"/r\"\npassword_file = \"relative\"\npaths = [\"/d\"]\n",
+            "[[restic]]\nname = \"x\"\nrepository = \"/r\"\npassword_file = \"/p\"\npaths = []\n",
+            "[[restic]]\nname = \"x\"\nrepository = \"/r\"\npassword_file = \"/p\"\npaths = [\"relative\"]\n",
+            "[[restic]]\nname = \"x\"\nrepository = \"/r\"\npassword_file = \"/p\"\npaths = [\"/d\"]\nexclude = [\"\"]\n",
+            "[[restic]]\nname = \"x\"\nrepository = \"/r\"\npassword_file = \"/p\"\npaths = [\"/d\"]\nkeep_daily = 0\n",
+            "[[restic]]\nname = \"x\"\nrepository = \"/r\"\npassword_file = \"/p\"\npaths = [\"/d\"]\nschedule = \"\"\n",
+            "[[restic]]\nname = \"x\"\nrepository = \"/r\"\npassword_file = \"/p\"\npaths = [\"/d\"]\nbogus = 1\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_variables_in_restic() {
+        let manifest = crate::manifest::parse(
+            r#"
+[variable]
+data_dir = "/srv/data"
+
+[[restic]]
+name = "atna"
+repository = "@{variable.data_dir}/repo"
+password_file = "/root/restic.pass"
+paths = ["@{variable.data_dir}"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.restic[0].repository, "/srv/data/repo");
+        assert_eq!(manifest.restic[0].paths, ["/srv/data"]);
     }
 
     #[test]
