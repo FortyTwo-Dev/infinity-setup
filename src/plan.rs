@@ -53,19 +53,42 @@ pub struct WriteStep {
     pub sudo: bool,
 }
 
-/// One action of a plan: run a command, or write a file.
+/// One strict verification executed by the runner (ADR-0017).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeKind {
+    Tcp {
+        host: String,
+        port: u16,
+        timeout: u64,
+    },
+    Resolve {
+        name: String,
+    },
+}
+
+/// A verification step: the runner executes it and stops the plan on failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeStep {
+    pub description: String,
+    pub kind: ProbeKind,
+}
+
+/// One action of a plan: run a command, write a file, or verify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanStep {
     Command(Step),
     Write(WriteStep),
+    Probe(ProbeStep),
 }
 
+/// Test accessors: the runner dispatches on the variant, the tests read one.
+#[cfg(test)]
 impl PlanStep {
     /// The inner command step, when this is one.
     pub fn as_command(&self) -> Option<&Step> {
         match self {
             PlanStep::Command(step) => Some(step),
-            PlanStep::Write(_) => None,
+            PlanStep::Write(_) | PlanStep::Probe(_) => None,
         }
     }
 
@@ -73,7 +96,15 @@ impl PlanStep {
     pub fn as_write(&self) -> Option<&WriteStep> {
         match self {
             PlanStep::Write(write) => Some(write),
-            PlanStep::Command(_) => None,
+            PlanStep::Command(_) | PlanStep::Probe(_) => None,
+        }
+    }
+
+    /// The inner probe step, when this is one.
+    pub fn as_probe(&self) -> Option<&ProbeStep> {
+        match self {
+            PlanStep::Probe(probe) => Some(probe),
+            PlanStep::Command(_) | PlanStep::Write(_) => None,
         }
     }
 }
@@ -88,6 +119,15 @@ impl fmt::Display for PlanStep {
                 match &write.block {
                     Some(block) => writeln!(f, "      block {block} in {}", write.dest),
                     None => writeln!(f, "      write {}", write.dest),
+                }
+            }
+            PlanStep::Probe(probe) => {
+                writeln!(f, "  - {}", probe.description)?;
+                match &probe.kind {
+                    ProbeKind::Tcp { host, port, .. } => {
+                        writeln!(f, "      probe tcp {host}:{port}")
+                    }
+                    ProbeKind::Resolve { name } => writeln!(f, "      probe resolve {name}"),
                 }
             }
         }
@@ -170,6 +210,30 @@ mod tests {
         };
         assert_eq!(w.dest, "/tmp/x.unit");
         assert_eq!(w.mode.as_deref(), Some("644"));
+    }
+
+    #[test]
+    fn plan_step_exposes_probe_variant() {
+        let step = PlanStep::Probe(ProbeStep {
+            description: "Probe TCP".into(),
+            kind: ProbeKind::Tcp {
+                host: "127.0.0.1".into(),
+                port: 443,
+                timeout: 5,
+            },
+        });
+
+        assert!(step.as_command().is_none());
+        assert!(step.as_write().is_none());
+        assert_eq!(
+            step.as_probe().unwrap().kind,
+            ProbeKind::Tcp {
+                host: "127.0.0.1".into(),
+                port: 443,
+                timeout: 5
+            }
+        );
+        assert!(step.to_string().contains("probe tcp 127.0.0.1:443"));
     }
 
     #[test]
