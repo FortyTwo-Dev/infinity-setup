@@ -32,6 +32,9 @@ fn main() -> Result<()> {
             let (paths, distro) = parse_target_args(&args[2..])?;
             preflight(&paths, &config, args[1] == "apply")?;
             validate_plans(&paths, &config, distro.as_deref())?;
+            if args[1] == "apply" {
+                validate_runtime_inputs(&paths)?;
+            }
             for path in &paths {
                 if paths.len() > 1 {
                     println!("=== {path} ===");
@@ -184,6 +187,105 @@ fn validate_plans(paths: &[String], config: &Config, distro: Option<&str>) -> Re
         }
     }
     Ok(())
+}
+
+/// Best-effort runtime preflight for `apply`: every input a module will read
+/// must exist now, or be produced by one of the manifests (a download, an
+/// extract, a git clone, a file write, a TLS certificate). This catches a
+/// missing `file.source`, build context, password/config file or CA before the
+/// first manifest changes anything. It is not a full dependency graph: a
+/// command that creates an input later is invisible, and a path produced by a
+/// later manifest is accepted (the apply will then fail at that point).
+fn validate_runtime_inputs(paths: &[String]) -> Result<()> {
+    let manifests = paths
+        .iter()
+        .map(|path| manifest::load(Path::new(path)).with_context(|| format!("loading {path}")))
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut provided: Vec<String> = Vec::new();
+    for manifest in &manifests {
+        provided.extend(manifest.downloads.iter().map(|d| d.dest.clone()));
+        provided.extend(manifest.extracts.iter().map(|e| e.dest.clone()));
+        provided.extend(manifest.git.iter().map(|g| g.dest.clone()));
+        provided.extend(manifest.files.iter().map(|f| f.dest.clone()));
+        for tls in &manifest.tls {
+            provided.push(tls.dir.clone());
+            provided.push(
+                Path::new(&tls.dir)
+                    .join(format!("{}.crt", tls.name))
+                    .display()
+                    .to_string(),
+            );
+        }
+    }
+
+    for (path, manifest) in paths.iter().zip(&manifests) {
+        let check = |field: &str, input: &str| -> Result<()> {
+            if input.trim().is_empty() {
+                return Ok(());
+            }
+            if is_provided(input, &provided) || Path::new(input).exists() {
+                return Ok(());
+            }
+            bail!("manifest {path}: runtime input `{input}` for `{field}` is missing");
+        };
+
+        for file in &manifest.files {
+            if matches!(
+                file.op,
+                manifest::FileOp::Copy | manifest::FileOp::Move | manifest::FileOp::Symlink
+            ) && let Some(source) = &file.source
+            {
+                check("file.source", source)?;
+            }
+        }
+        for extract in &manifest.extracts {
+            check("extract.source", &extract.source)?;
+        }
+        for build in &manifest.podman.builds {
+            check("podman.build.context", &build.context)?;
+        }
+        for secret in &manifest.podman.secrets {
+            check("podman.secret.file", &secret.file)?;
+        }
+        for login in &manifest.podman.logins {
+            check("podman.login.password_file", &login.password_file)?;
+            if let Some(ca) = &login.ca_cert {
+                check("podman.login.cacert", ca)?;
+            }
+        }
+        for restic in &manifest.restic {
+            if restic.state == manifest::ResticState::Present {
+                check("restic.password_file", &restic.password_file)?;
+                for backup in &restic.paths {
+                    check("restic.paths", backup)?;
+                }
+            }
+        }
+        for download in &manifest.downloads {
+            if let Some(config) = &download.config_file {
+                check("download.config_file", config)?;
+            }
+        }
+        for tls in &manifest.tls {
+            if let Some(config) = &tls.config {
+                check("tls.config", config)?;
+            }
+            if let Some(ca) = &tls.ca {
+                let ca_cert = Path::new(&tls.dir).join(format!("{ca}.crt"));
+                check("tls.ca", &ca_cert.display().to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_provided(input: &str, provided: &[String]) -> bool {
+    let input = Path::new(input);
+    provided.iter().any(|path| {
+        let path = Path::new(path);
+        input == path || input.starts_with(path)
+    })
 }
 
 /// A config whose target is resolved for one manifest. When the account does
@@ -408,6 +510,76 @@ image = "docker.io/library/alpine@sha256:0123456789abcdef"
             "{message}"
         );
         assert!(message.contains("missing-preflight.unit"), "{message}");
+    }
+
+    #[test]
+    fn runtime_preflight_rejects_a_missing_file_source() {
+        let path = temp_manifest(
+            "runtime-missing-file",
+            "[[file]]\nsource = \"/nonexistent/isetup-runtime-source\"\ndest = \"/tmp/copy\"\n",
+        );
+        let paths = vec![path.to_string_lossy().into_owned()];
+        let error = validate_runtime_inputs(&paths).unwrap_err();
+        assert!(error.to_string().contains("file.source"));
+    }
+
+    #[test]
+    fn runtime_preflight_accepts_a_source_provided_by_an_earlier_manifest() {
+        let first = temp_manifest(
+            "runtime-provided-a",
+            "[[file]]\ndest = \"/tmp/isetup-runtime-provided\"\ncontent = \"x\"\n",
+        );
+        let second = temp_manifest(
+            "runtime-provided-b",
+            "[[file]]\nsource = \"/tmp/isetup-runtime-provided\"\ndest = \"/tmp/copy\"\n",
+        );
+        let paths = vec![
+            first.to_string_lossy().into_owned(),
+            second.to_string_lossy().into_owned(),
+        ];
+        validate_runtime_inputs(&paths).unwrap();
+    }
+
+    #[test]
+    fn runtime_preflight_rejects_a_missing_build_context() {
+        let path = temp_manifest(
+            "runtime-missing-context",
+            "[[podman.build]]\ncontext = \"/nonexistent/isetup-context\"\ntag = \"localhost/x:1\"\n",
+        );
+        let paths = vec![path.to_string_lossy().into_owned()];
+        assert!(validate_runtime_inputs(&paths).is_err());
+    }
+
+    #[test]
+    fn runtime_preflight_rejects_a_missing_restic_password() {
+        let path = temp_manifest(
+            "runtime-missing-restic",
+            "[[restic]]\nname = \"x\"\nrepository = \"/tmp/repo\"\npassword_file = \"/nonexistent/isetup-restic.pass\"\npaths = [\"/tmp\"]\n",
+        );
+        let paths = vec![path.to_string_lossy().into_owned()];
+        assert!(validate_runtime_inputs(&paths).is_err());
+    }
+
+    #[test]
+    fn runtime_preflight_accepts_a_tls_ca_from_the_same_manifest() {
+        let path = temp_manifest(
+            "runtime-tls-ca",
+            r#"
+[[tls]]
+kind = "root"
+name = "root"
+dir = "/etc/isetup-runtime-tls"
+
+[[tls]]
+kind = "leaf"
+name = "leaf"
+dir = "/etc/isetup-runtime-tls"
+ca = "root"
+san = ["DNS:localhost"]
+"#,
+        );
+        let paths = vec![path.to_string_lossy().into_owned()];
+        validate_runtime_inputs(&paths).unwrap();
     }
 
     #[test]
