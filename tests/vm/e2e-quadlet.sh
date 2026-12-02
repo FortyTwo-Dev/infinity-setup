@@ -45,6 +45,13 @@ Description=@{name}
 [Container]
 Image=@{image}
 ContainerName=@{name}
+@{network_lines}
+@{secret_lines}
+@{environment_lines}
+@{exec_line}
+@{working_dir_line}
+@{auto_update_line}
+@{healthcheck_lines}
 NoNewPrivileges=true
 DropCapability=ALL
 [Service]
@@ -59,6 +66,17 @@ name = "testapp"
 template = "testapp.unit"
 image = "docker.io/library/alpine@sha256:0123456789abcdef"
 socket = ["8080", "8443/tcp", "8443/udp"]
+network = ["services"]
+secret = ["registry_password:REGISTRY_PASSWORD"]
+environment = ["TZ=UTC"]
+exec = "/usr/bin/sleep infinity"
+auto_update = "registry"
+working_dir = "/tmp"
+
+[quadlet.healthcheck]
+cmd = "test -f /tmp/healthy"
+interval = "10s"
+retries = 3
 EOF
 
 cd "$HOME"
@@ -81,6 +99,15 @@ grep -q "WantedBy=sockets.target" "$SOCK"
 grep -q "Image=docker.io/library/alpine@sha256:0123456789abcdef" "$CONT"
 grep -q "ContainerName=testapp" "$CONT"
 grep -q "NoNewPrivileges=true" "$CONT"
+grep -q "Network=services" "$CONT"
+grep -q "Secret=registry_password,type=env,target=REGISTRY_PASSWORD" "$CONT"
+grep -q "Environment=TZ=UTC" "$CONT"
+grep -q "Exec=/usr/bin/sleep infinity" "$CONT"
+grep -q "WorkingDir=/tmp" "$CONT"
+grep -q "AutoUpdate=registry" "$CONT"
+grep -q "HealthCmd=test -f /tmp/healthy" "$CONT"
+grep -q "HealthInterval=10s" "$CONT"
+grep -q "HealthRetries=3" "$CONT"
 
 # systemd picks the units up (quadlet generator runs on daemon-reload) and the
 # socket listens on 8080 + 8443/tcp + 8443/udp.

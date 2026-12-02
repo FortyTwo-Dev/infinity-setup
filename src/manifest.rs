@@ -209,6 +209,16 @@ pub enum ProbeEntry {
     },
 }
 
+/// Healthcheck fields rendered into a quadlet `[Container]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuadletHealthcheck {
+    pub cmd: String,
+    pub interval: Option<String>,
+    pub retries: Option<u32>,
+    pub timeout: Option<String>,
+    pub start_period: Option<String>,
+}
+
 /// One `[[quadlet]]` entry: a containerized service deployed as quadlet unit
 /// files rendered from `template` (default `<name>.unit`). String fields are
 /// stored with all `@{...}` references resolved at parse time.
@@ -226,6 +236,21 @@ pub struct QuadletEntry {
     pub publish: Vec<String>,
     pub volume: Vec<String>,
     pub env_file: Vec<String>,
+    /// Passed through as `Network=` lines (a podman network name or
+    /// `container:<name>`).
+    pub network: Vec<String>,
+    /// `name` or `name:ENV`; rendered as `Secret=` (with `type=env,target=ENV`
+    /// in the second form).
+    pub secret: Vec<String>,
+    /// `KEY=VALUE`, rendered as `Environment=` lines.
+    pub environment: Vec<String>,
+    /// Rendered as a single `Exec=` line.
+    pub exec: Option<String>,
+    /// `registry` or `local`, rendered as `AutoUpdate=`.
+    pub auto_update: Option<String>,
+    /// Rendered as `WorkingDir=`.
+    pub working_dir: Option<String>,
+    pub healthcheck: Option<QuadletHealthcheck>,
 }
 
 /// Target directories of the quadlet module, per mode (ADR-0006): rootless
@@ -314,8 +339,81 @@ impl QuadletEntry {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+        item.insert(
+            "network_lines".to_string(),
+            self.network
+                .iter()
+                .map(|network| format!("Network={network}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        item.insert(
+            "secret_lines".to_string(),
+            self.secret
+                .iter()
+                .map(|secret| match secret.split_once(':') {
+                    Some((name, env)) => format!("Secret={name},type=env,target={env}"),
+                    None => format!("Secret={secret}"),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        item.insert(
+            "environment_lines".to_string(),
+            self.environment
+                .iter()
+                .map(|environment| format!("Environment={environment}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        item.insert(
+            "exec_line".to_string(),
+            self.exec
+                .as_ref()
+                .map(|exec| format!("Exec={exec}"))
+                .unwrap_or_default(),
+        );
+        item.insert(
+            "auto_update_line".to_string(),
+            self.auto_update
+                .as_ref()
+                .map(|auto_update| format!("AutoUpdate={auto_update}"))
+                .unwrap_or_default(),
+        );
+        item.insert(
+            "working_dir_line".to_string(),
+            self.working_dir
+                .as_ref()
+                .map(|working_dir| format!("WorkingDir={working_dir}"))
+                .unwrap_or_default(),
+        );
+        item.insert(
+            "healthcheck_lines".to_string(),
+            render_healthcheck(self.healthcheck.as_ref()),
+        );
         item
     }
+}
+
+/// Render the optional healthcheck fields as `[Container]` lines.
+fn render_healthcheck(healthcheck: Option<&QuadletHealthcheck>) -> String {
+    let Some(healthcheck) = healthcheck else {
+        return String::new();
+    };
+    let mut lines = vec![format!("HealthCmd={}", healthcheck.cmd)];
+    if let Some(interval) = &healthcheck.interval {
+        lines.push(format!("HealthInterval={interval}"));
+    }
+    if let Some(retries) = healthcheck.retries {
+        lines.push(format!("HealthRetries={retries}"));
+    }
+    if let Some(timeout) = &healthcheck.timeout {
+        lines.push(format!("HealthTimeout={timeout}"));
+    }
+    if let Some(start_period) = &healthcheck.start_period {
+        lines.push(format!("HealthStartPeriod={start_period}"));
+    }
+    lines.join("\n")
 }
 
 /// Render socket entries as `[Socket]` lines: `8080` and `8443/tcp` become
@@ -335,8 +433,9 @@ fn render_listen_lines(socket: &[String]) -> String {
 }
 
 /// Validate a raw quadlet entry: unit name charset, digest-pinned image,
-/// socket entries as `port[/tcp|/udp]`.
-fn validate_quadlet(name: &str, image: &str, socket: &[String], state: QuadletState) -> Result<()> {
+/// socket entries as `port[/tcp|/udp]`, and the per-entry container fields.
+fn validate_quadlet(entry: &QuadletEntry) -> Result<()> {
+    let name = &entry.name;
     if name.is_empty()
         || !name
             .chars()
@@ -344,15 +443,16 @@ fn validate_quadlet(name: &str, image: &str, socket: &[String], state: QuadletSt
     {
         bail!("invalid quadlet unit name: `{name}` (expected [a-zA-Z0-9_.-]+)");
     }
-    if state == QuadletState::Absent {
+    if entry.state == QuadletState::Absent {
         return Ok(());
     }
-    if !image.contains("@sha256:") {
+    if !entry.image.contains("@sha256:") {
         bail!(
-            "quadlet `{name}`: image must be pinned by digest (`{image}` -> `<image>@sha256:<digest>`)"
+            "quadlet `{name}`: image must be pinned by digest (`{}` -> `<image>@sha256:<digest>`)",
+            entry.image
         );
     }
-    for s in socket {
+    for s in &entry.socket {
         let (port, proto) = match s.split_once('/') {
             Some((p, pr)) => (p, Some(pr)),
             None => (s.as_str(), None),
@@ -365,6 +465,64 @@ fn validate_quadlet(name: &str, image: &str, socket: &[String], state: QuadletSt
             && !matches!(pr, "tcp" | "udp")
         {
             bail!("quadlet `{name}`: invalid socket protocol in `{s}` (expected tcp|udp)");
+        }
+    }
+    for network in &entry.network {
+        if network.trim().is_empty() {
+            bail!("quadlet `{name}`: `network` entries must not be empty");
+        }
+    }
+    for secret in &entry.secret {
+        let (secret_name, env) = match secret.split_once(':') {
+            Some((secret_name, env)) => (secret_name, Some(env)),
+            None => (secret.as_str(), None),
+        };
+        if secret_name.trim().is_empty() || env.is_some_and(|env| env.trim().is_empty()) {
+            bail!("quadlet `{name}`: invalid secret `{secret}` (expected `name` or `name:ENV`)");
+        }
+    }
+    for environment in &entry.environment {
+        let valid = environment
+            .split_once('=')
+            .is_some_and(|(key, _)| !key.trim().is_empty());
+        if !valid {
+            bail!("quadlet `{name}`: invalid environment `{environment}` (expected KEY=VALUE)");
+        }
+    }
+    if let Some(exec) = &entry.exec
+        && exec.trim().is_empty()
+    {
+        bail!("quadlet `{name}`: `exec` must not be empty");
+    }
+    if let Some(auto_update) = &entry.auto_update
+        && !matches!(auto_update.as_str(), "registry" | "local")
+    {
+        bail!(
+            "quadlet `{name}`: invalid `auto_update` `{auto_update}` (expected registry or local)"
+        );
+    }
+    if let Some(working_dir) = &entry.working_dir
+        && working_dir.trim().is_empty()
+    {
+        bail!("quadlet `{name}`: `working_dir` must not be empty");
+    }
+    if let Some(healthcheck) = &entry.healthcheck {
+        if healthcheck.cmd.trim().is_empty() {
+            bail!("quadlet `{name}`: healthcheck `cmd` must not be empty");
+        }
+        for (label, value) in [
+            ("interval", &healthcheck.interval),
+            ("timeout", &healthcheck.timeout),
+            ("start_period", &healthcheck.start_period),
+        ] {
+            if let Some(value) = value
+                && value.trim().is_empty()
+            {
+                bail!("quadlet `{name}`: healthcheck `{label}` must not be empty");
+            }
+        }
+        if healthcheck.retries == Some(0) {
+            bail!("quadlet `{name}`: healthcheck `retries` must be greater than 0");
         }
     }
     Ok(())
@@ -661,6 +819,27 @@ struct RawQuadlet {
     volume: Vec<String>,
     #[serde(default)]
     env_file: Vec<String>,
+    #[serde(default)]
+    network: Vec<String>,
+    #[serde(default)]
+    secret: Vec<String>,
+    #[serde(default)]
+    environment: Vec<String>,
+    exec: Option<String>,
+    auto_update: Option<String>,
+    working_dir: Option<String>,
+    healthcheck: Option<RawHealthcheck>,
+}
+
+/// The `healthcheck` sub-table of a `[[quadlet]]` entry.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHealthcheck {
+    cmd: String,
+    interval: Option<String>,
+    retries: Option<u32>,
+    timeout: Option<String>,
+    start_period: Option<String>,
 }
 
 /// One `[[probe]]` entry, tagged by `kind` (ADR-0017).
@@ -874,8 +1053,46 @@ pub fn parse(content: &str) -> Result<Manifest> {
         let publish = resolve_list(&stencil, &q.publish)?;
         let volume = resolve_list(&stencil, &q.volume)?;
         let env_file = resolve_list(&stencil, &q.env_file)?;
-        validate_quadlet(&q.name, &image, &socket, state)?;
-        quadlets.push(QuadletEntry {
+        let network = resolve_list(&stencil, &q.network)?;
+        let secret = resolve_list(&stencil, &q.secret)?;
+        let environment = resolve_list(&stencil, &q.environment)?;
+        let exec = q.exec.as_ref().map(|s| stencil.resolve(s)).transpose()?;
+        let auto_update = q
+            .auto_update
+            .as_ref()
+            .map(|s| stencil.resolve(s))
+            .transpose()?;
+        let working_dir = q
+            .working_dir
+            .as_ref()
+            .map(|s| stencil.resolve(s))
+            .transpose()?;
+        let healthcheck = q
+            .healthcheck
+            .as_ref()
+            .map(|healthcheck| -> Result<QuadletHealthcheck> {
+                Ok(QuadletHealthcheck {
+                    cmd: stencil.resolve(&healthcheck.cmd)?,
+                    interval: healthcheck
+                        .interval
+                        .as_ref()
+                        .map(|s| stencil.resolve(s))
+                        .transpose()?,
+                    retries: healthcheck.retries,
+                    timeout: healthcheck
+                        .timeout
+                        .as_ref()
+                        .map(|s| stencil.resolve(s))
+                        .transpose()?,
+                    start_period: healthcheck
+                        .start_period
+                        .as_ref()
+                        .map(|s| stencil.resolve(s))
+                        .transpose()?,
+                })
+            })
+            .transpose()?;
+        let entry = QuadletEntry {
             name: q.name.clone(),
             template,
             image,
@@ -884,7 +1101,16 @@ pub fn parse(content: &str) -> Result<Manifest> {
             publish,
             volume,
             env_file,
-        });
+            network,
+            secret,
+            environment,
+            exec,
+            auto_update,
+            working_dir,
+            healthcheck,
+        };
+        validate_quadlet(&entry)?;
+        quadlets.push(entry);
     }
 
     // The systemd, firewalld and users sections resolve last as well: their
@@ -2582,6 +2808,69 @@ label = "lab"
     fn quadlet_unknown_state_is_rejected() {
         let content = "[[quadlet]]\nname = \"app\"\nstate = \"gone\"\n";
         assert!(crate::manifest::parse(content).is_err());
+    }
+
+    #[test]
+    fn parses_quadlet_container_fields() {
+        let manifest = crate::manifest::parse(
+            r#"
+[[quadlet]]
+name = "app"
+image = "docker.io/library/alpine@sha256:abc"
+network = ["services", "container:wg-easy"]
+secret = ["db_password:DB_PASSWORD", "tls"]
+environment = ["TZ=UTC"]
+exec = "/usr/bin/sleep infinity"
+auto_update = "registry"
+working_dir = "/tmp"
+
+[quadlet.healthcheck]
+cmd = "test -f /tmp/healthy"
+interval = "10s"
+retries = 3
+timeout = "5s"
+start_period = "2s"
+"#,
+        )
+        .unwrap();
+        let entry = &manifest.quadlets[0];
+        assert_eq!(entry.network, ["services", "container:wg-easy"]);
+        assert_eq!(entry.secret, ["db_password:DB_PASSWORD", "tls"]);
+        assert_eq!(entry.environment, ["TZ=UTC"]);
+        assert_eq!(entry.exec.as_deref(), Some("/usr/bin/sleep infinity"));
+        assert_eq!(entry.auto_update.as_deref(), Some("registry"));
+        assert_eq!(entry.working_dir.as_deref(), Some("/tmp"));
+        assert_eq!(
+            entry.healthcheck,
+            Some(QuadletHealthcheck {
+                cmd: "test -f /tmp/healthy".to_string(),
+                interval: Some("10s".to_string()),
+                retries: Some(3),
+                timeout: Some("5s".to_string()),
+                start_period: Some("2s".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_quadlet_container_fields() {
+        for content in [
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\nnetwork = [\"\"]\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\nsecret = [\":ENV\"]\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\nsecret = [\"name:\"]\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\nenvironment = [\"NOEQUAL\"]\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\nexec = \"\"\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\nauto_update = \"never\"\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\nworking_dir = \"\"\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\n\n[quadlet.healthcheck]\ncmd = \"\"\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\n\n[quadlet.healthcheck]\ncmd = \"true\"\ninterval = \"\"\n",
+            "[[quadlet]]\nname = \"app\"\nimage = \"docker.io/x@sha256:abc\"\n\n[quadlet.healthcheck]\ncmd = \"true\"\nretries = 0\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
     }
 
     #[test]
