@@ -56,6 +56,43 @@ grep -q "$WORK/broken.isetup" "$WORK/broken.log" ||
 grep -q "missing-preflight.unit" "$WORK/broken.log" ||
   { echo "the failure does not name the missing template" >&2; exit 1; }
 
+# --- a missing runtime input aborts before the first manifest runs ---
+cat > "$WORK/runtime-first.isetup" <<EOF
+[[command]]
+description = "Create the marker"
+argv = ["/usr/bin/touch", "$WORK/runtime-marker"]
+EOF
+cat > "$WORK/runtime-missing.isetup" <<EOF
+[[file]]
+source = "$WORK/does-not-exist"
+dest = "$WORK/copy"
+EOF
+echo "--- negative: a missing runtime input ---"
+if "$BIN" apply "$WORK/runtime-first.isetup" "$WORK/runtime-missing.isetup" \
+  > "$WORK/runtime.log" 2>&1; then
+  echo "apply should have failed on the missing file source" >&2
+  exit 1
+fi
+test ! -e "$WORK/runtime-marker" ||
+  { echo "the first manifest ran before the runtime input was checked" >&2; exit 1; }
+grep -q "$WORK/does-not-exist" "$WORK/runtime.log" ||
+  { echo "the failure does not name the missing input" >&2; exit 1; }
+
+# --- a runtime input provided by an earlier manifest is accepted ---
+cat > "$WORK/runtime-provider.isetup" <<EOF
+[[file]]
+dest = "$WORK/runtime-provided"
+content = "provided by a"
+EOF
+cat > "$WORK/runtime-consumer.isetup" <<EOF
+[[file]]
+source = "$WORK/runtime-provided"
+dest = "$WORK/runtime-copied"
+EOF
+echo "--- a source provided by the first manifest ---"
+"$BIN" apply "$WORK/runtime-provider.isetup" "$WORK/runtime-consumer.isetup"
+[ "$(cat "$WORK/runtime-copied")" = "provided by a" ]
+
 # --- a later manifest targets the account the first one creates ---
 cat > "$WORK/users.isetup" <<EOF
 [[users.user-system]]
