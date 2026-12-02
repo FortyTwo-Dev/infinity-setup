@@ -231,11 +231,14 @@ mode = "755"
 
 # Strict verifications, run after firewalld and before the cleanup: a failing
 # probe stops the apply and names itself (unlike the informational status verbs
-# above, which accept the "not found" exit codes).
+# above, which accept the "not found" exit codes). Every probe retries: `retries`
+# (default 5) attempts after the first, `delay` seconds apart (default 1).
 # [[probe]]
 # kind = "systemd"
 # unit = "traefik.socket"
 # enabled = true                  # also check `is-enabled`
+# retries = 5
+# delay = 1
 #
 # [[probe]]
 # kind = "tcp"
@@ -246,6 +249,15 @@ mode = "755"
 # [[probe]]
 # kind = "http"
 # url = "https://traefik.internal/ping"   # https validates the TLS chain
+# cacert = "/etc/atna/ca.pem"     # internal CA bundle
+#
+# [[probe]]
+# kind = "tls"
+# host = "127.0.0.1"
+# port = 9443
+# servername = "registry.atnasuite.internal"
+# cacert = "/etc/atna/ca.pem"
+# min_days = 30                   # fail if the leaf expires sooner
 #
 # [[probe]]
 # kind = "dns"
@@ -257,7 +269,8 @@ mode = "755"
 #
 # [[probe]]
 # kind = "container"
-# name = "traefik"                # `podman healthcheck run`
+# name = "traefik"                # `podman healthcheck run`; the quadlet entry
+#                                 # must declare a [quadlet.healthcheck]
 
 [packages]
 # Refresh the package index / check for updates.
