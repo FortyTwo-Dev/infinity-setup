@@ -7,6 +7,7 @@ use crate::modules::file::FileModule;
 use crate::modules::firewalld::FirewalldModule;
 use crate::modules::git::GitModule;
 use crate::modules::packages::PackagesModule;
+use crate::modules::podman::PodmanModule;
 use crate::modules::probe::ProbeModule;
 use crate::modules::quadlet::QuadletModule;
 use crate::modules::systemd::SystemdModule;
@@ -21,6 +22,7 @@ pub fn all_modules() -> Vec<Box<dyn Module>> {
         Box::new(ExtractModule),
         Box::new(GitModule),
         Box::new(FileModule),
+        Box::new(PodmanModule),
         Box::new(QuadletModule),
         Box::new(SystemdModule),
         Box::new(FirewalldModule),
@@ -49,6 +51,7 @@ mod tests {
                 "extract",
                 "git",
                 "file",
+                "podman",
                 "quadlet",
                 "systemd",
                 "firewalld",

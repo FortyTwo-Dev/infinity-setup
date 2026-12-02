@@ -439,16 +439,20 @@ mod tests {
         );
         assert_eq!(
             cmd(&plan.steps[2]).command,
-            "runuser -u appmgr -- env XDG_RUNTIME_DIR=/run/user/4711 \
+            "runuser -u appmgr -- env -C /home/appmgr \
+             XDG_RUNTIME_DIR=/run/user/4711 \
              DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4711/bus \
+             HOME=/home/appmgr \
              systemctl --user daemon-reload"
         );
         assert!(!cmd(&plan.steps[2]).sudo);
         assert!(!cmd(&plan.steps[2]).shell);
         assert_eq!(
             cmd(&plan.steps[3]).command,
-            "runuser -u appmgr -- env XDG_RUNTIME_DIR=/run/user/4711 \
+            "runuser -u appmgr -- env -C /home/appmgr \
+             XDG_RUNTIME_DIR=/run/user/4711 \
              DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4711/bus \
+             HOME=/home/appmgr \
              systemctl --user start a.socket"
         );
         assert_eq!(
@@ -460,8 +464,11 @@ mod tests {
                     "appmgr",
                     "--",
                     "env",
+                    "-C",
+                    "/home/appmgr",
                     "XDG_RUNTIME_DIR=/run/user/4711",
                     "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4711/bus",
+                    "HOME=/home/appmgr",
                     "systemctl",
                     "--user",
                     "is-active",

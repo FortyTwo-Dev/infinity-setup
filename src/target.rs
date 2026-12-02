@@ -47,11 +47,14 @@ impl TargetUser {
             self.name.clone(),
             "--".to_string(),
             "env".to_string(),
+            "-C".to_string(),
+            self.home.display().to_string(),
             format!("XDG_RUNTIME_DIR=/run/user/{}", self.uid),
             format!(
                 "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{}/bus",
                 self.uid
             ),
+            format!("HOME={}", self.home.display()),
         ]
     }
 }
