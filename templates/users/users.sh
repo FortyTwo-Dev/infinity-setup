@@ -80,6 +80,7 @@ loginctl enable-linger @{name}
 # @verb: user-linger-disable
 # @description: Disable lingering
 # @requires: sudo
+# @exit-codes: 1
 loginctl disable-linger @{name}
 
 # @verb: user-terminate

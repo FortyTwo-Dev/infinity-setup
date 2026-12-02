@@ -272,6 +272,7 @@ mod tests {
         let step = cmd(&plan.steps[0]);
         assert_eq!(step.argv, vec!["loginctl", "disable-linger", "appmgr"]);
         assert!(step.sudo);
+        assert_eq!(step.allowed_exit_codes, vec![1]);
     }
 
     #[test]
