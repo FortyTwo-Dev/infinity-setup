@@ -175,6 +175,7 @@ mode = "755"
 # registry = "registry.atnasuite.internal:9443"
 # username = "atna"
 # password_file = "/root/registry.pass"
+# cacert = "/etc/atna/tls/atna-root.crt"   # installed in certs.d before login
 #
 # [[podman.build]]
 # context = "/opt/atna/bind"

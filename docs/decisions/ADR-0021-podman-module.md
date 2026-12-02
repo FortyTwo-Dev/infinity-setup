@@ -30,7 +30,7 @@ environment variable exposes it in `plan`, the process list and the logs.
 |-------|--------|---------|
 | `[[podman.network]]` | `name`, optional `subnet` | `podman network create [--subnet <cidr>] <name>` |
 | `[[podman.secret]]` | `name`, `file` | `podman secret create <name> -` |
-| `[[podman.login]]` | `registry`, `username`, `password_file` | `podman login --username <u> --password-stdin <registry>` |
+| `[[podman.login]]` | `registry`, `username`, `password_file`, optional `cacert` | `podman login --username <u> --password-stdin <registry>` |
 | `[[podman.build]]` | `context`, `containerfile` (default `Containerfile`), `tag`, `force`, optional `digest` | `podman build -t <tag> -f <file> <context>` |
 | `[[podman.pull]]` | `image` (digest-pinned) | `podman pull <image>` |
 
