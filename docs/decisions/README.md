@@ -21,3 +21,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0014](./ADR-0014-step-guards.md) | Step guards, idempotent writes and explicit unit modes | Proposed |
 | [ADR-0015](./ADR-0015-target-overrides.md) | Per-manifest target and user-mode overrides | Proposed |
 | [ADR-0016](./ADR-0016-file-lifecycle.md) | File lifecycle and unit cleanup | Proposed |
+| [ADR-0017](./ADR-0017-strict-probe.md) | Strict probe module | Proposed |

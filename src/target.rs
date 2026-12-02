@@ -37,6 +37,23 @@ impl TargetUser {
         }
         Ok(user)
     }
+
+    /// The `runuser -u <name> -- env XDG_RUNTIME_DIR=… DBUS_SESSION_BUS_ADDRESS=…`
+    /// prefix that enters this account's session (ADR-0012).
+    pub fn runuser_prefix(&self) -> Vec<String> {
+        vec![
+            "runuser".to_string(),
+            "-u".to_string(),
+            self.name.clone(),
+            "--".to_string(),
+            "env".to_string(),
+            format!("XDG_RUNTIME_DIR=/run/user/{}", self.uid),
+            format!(
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{}/bus",
+                self.uid
+            ),
+        ]
+    }
 }
 
 /// Reject a target name that could change the meaning of the `getent` command

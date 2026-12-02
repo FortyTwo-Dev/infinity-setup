@@ -96,18 +96,7 @@ fn wrap_as_target(step: PlanStep, target: &TargetUser) -> PlanStep {
     let PlanStep::Command(step) = step else {
         return step;
     };
-    let prefix = vec![
-        "runuser".to_string(),
-        "-u".to_string(),
-        target.name.clone(),
-        "--".to_string(),
-        "env".to_string(),
-        format!("XDG_RUNTIME_DIR=/run/user/{}", target.uid),
-        format!(
-            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{}/bus",
-            target.uid
-        ),
-    ];
+    let prefix = target.runuser_prefix();
     let mut argv = prefix.clone();
     if step.shell {
         argv.push("sh".to_string());

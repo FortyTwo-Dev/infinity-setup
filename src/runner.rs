@@ -1,19 +1,21 @@
 use std::fs;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use crate::plan::{Plan, Step, WriteStep};
+use crate::plan::{Plan, PlanStep, ProbeKind, ProbeStep, Step, WriteStep};
 
 /// Run every step of a plan in order, stopping at the first failure.
 pub fn apply(plan: &Plan) -> Result<()> {
     for step in &plan.steps {
-        if let Some(command) = step.as_command() {
-            run_step(command)?;
-        } else if let Some(write) = step.as_write() {
-            write_step(write)?;
+        match step {
+            PlanStep::Command(command) => run_step(command)?,
+            PlanStep::Write(write) => write_step(write)?,
+            PlanStep::Probe(probe) => run_probe(probe)?,
         }
     }
     Ok(())
@@ -240,6 +242,37 @@ fn check(step: &Step, code: Option<i32>) -> Result<()> {
     anyhow::bail!("`{}` failed with exit code {}", step.argv.join(" "), code)
 }
 
+/// Execute a strict verification (ADR-0017): a failed TCP connection or name
+/// resolution stops the plan.
+fn run_probe(probe: &ProbeStep) -> Result<()> {
+    println!("> {}", probe.description);
+    match &probe.kind {
+        ProbeKind::Tcp {
+            host,
+            port,
+            timeout,
+        } => {
+            let addr = (host.as_str(), *port)
+                .to_socket_addrs()
+                .with_context(|| format!("resolving {host}:{port}"))?
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("{host}:{port} resolved no address"))?;
+            TcpStream::connect_timeout(&addr, Duration::from_secs(*timeout))
+                .with_context(|| format!("TCP probe {host}:{port} failed"))?;
+        }
+        ProbeKind::Resolve { name } => {
+            let resolved = (name.as_str(), 0)
+                .to_socket_addrs()
+                .with_context(|| format!("resolving {name}"))?
+                .next();
+            if resolved.is_none() {
+                anyhow::bail!("DNS probe {name} resolved no address");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,5 +472,58 @@ mod tests {
         let content = std::fs::read_to_string(&dest).unwrap();
         assert!(content.contains("10.0.0.6 traefik"));
         assert!(!content.contains("10.0.0.5"));
+    }
+
+    #[test]
+    fn tcp_probe_connects_to_a_local_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let probe = ProbeStep {
+            description: "Probe TCP".into(),
+            kind: ProbeKind::Tcp {
+                host: "127.0.0.1".into(),
+                port,
+                timeout: 2,
+            },
+        };
+        run_probe(&probe).unwrap();
+    }
+
+    #[test]
+    fn tcp_probe_fails_on_a_closed_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let probe = ProbeStep {
+            description: "Probe TCP".into(),
+            kind: ProbeKind::Tcp {
+                host: "127.0.0.1".into(),
+                port,
+                timeout: 1,
+            },
+        };
+        assert!(run_probe(&probe).is_err());
+    }
+
+    #[test]
+    fn dns_probe_resolves_localhost() {
+        let probe = ProbeStep {
+            description: "Probe DNS".into(),
+            kind: ProbeKind::Resolve {
+                name: "localhost".into(),
+            },
+        };
+        run_probe(&probe).unwrap();
+    }
+
+    #[test]
+    fn dns_probe_fails_on_an_empty_name() {
+        let probe = ProbeStep {
+            description: "Probe DNS".into(),
+            kind: ProbeKind::Resolve {
+                name: String::new(),
+            },
+        };
+        assert!(run_probe(&probe).is_err());
     }
 }

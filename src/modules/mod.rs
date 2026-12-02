@@ -4,6 +4,7 @@ pub mod extract;
 pub mod file;
 pub mod firewalld;
 pub mod packages;
+pub mod probe;
 pub mod quadlet;
 pub mod registry;
 pub mod systemd;

@@ -94,6 +94,37 @@ pub enum QuadletState {
     Absent,
 }
 
+/// One `[[probe]]` verification (ADR-0017). String fields are resolved at parse
+/// time; an entry that fails at apply stops the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeEntry {
+    Systemd {
+        unit: String,
+        enabled: bool,
+    },
+    Tcp {
+        host: String,
+        port: u16,
+        timeout: u64,
+    },
+    Http {
+        url: String,
+        timeout: u64,
+    },
+    Dns {
+        name: String,
+    },
+    FirewallPort {
+        port: String,
+    },
+    FirewallService {
+        service: String,
+    },
+    Container {
+        name: String,
+    },
+}
+
 /// One `[[quadlet]]` entry: a containerized service deployed as quadlet unit
 /// files rendered from `template` (default `<name>.unit`). String fields are
 /// stored with all `@{...}` references resolved at parse time.
@@ -367,6 +398,8 @@ pub struct Manifest {
     pub files: Vec<FileEntry>,
     /// Quadlet entries from `[[quadlet]]` tables.
     pub quadlets: Vec<QuadletEntry>,
+    /// Probe entries from `[[probe]]` tables (ADR-0017), resolved at parse time.
+    pub probes: Vec<ProbeEntry>,
     /// The `[systemd]` section: a generic verb map keyed by verb name
     /// (ADR-0009). Values are stored with `@{...}` references resolved at
     /// parse time; the verb names are validated against the module contract
@@ -411,6 +444,8 @@ struct RawManifest {
     file: Vec<RawFile>,
     #[serde(default)]
     quadlet: Vec<RawQuadlet>,
+    #[serde(default)]
+    probe: Vec<RawProbe>,
     #[serde(default)]
     systemd: BTreeMap<String, RawVerbValue>,
     #[serde(default)]
@@ -462,6 +497,42 @@ struct RawQuadlet {
     volume: Vec<String>,
     #[serde(default)]
     env_file: Vec<String>,
+}
+
+/// One `[[probe]]` entry, tagged by `kind` (ADR-0017).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum RawProbe {
+    Systemd {
+        unit: String,
+        #[serde(default)]
+        enabled: bool,
+    },
+    Tcp {
+        host: String,
+        port: u16,
+        #[serde(default = "default_probe_timeout")]
+        timeout: u64,
+    },
+    Http {
+        url: String,
+        #[serde(default = "default_probe_timeout")]
+        timeout: u64,
+    },
+    Dns {
+        name: String,
+    },
+    Firewall {
+        port: Option<String>,
+        service: Option<String>,
+    },
+    Container {
+        name: String,
+    },
+}
+
+fn default_probe_timeout() -> u64 {
+    5
 }
 
 /// One raw value of a generic verb section (ADR-0009, ADR-0010): a boolean is
@@ -529,6 +600,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         extracts: Vec::new(),
         files: Vec::new(),
         quadlets: Vec::new(),
+        probes: Vec::new(),
         systemd: BTreeMap::new(),
         firewalld: BTreeMap::new(),
         users: BTreeMap::new(),
@@ -640,6 +712,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
     let systemd = resolve_verb_map(&stencil, &raw.systemd)?;
     let firewalld = resolve_verb_map(&stencil, &raw.firewalld)?;
     let users = resolve_verb_map(&stencil, &raw.users)?;
+    let probes = parse_probes(&stencil, &raw.probe)?;
 
     Ok(Manifest {
         target_user,
@@ -651,11 +724,93 @@ pub fn parse(content: &str) -> Result<Manifest> {
         extracts,
         files,
         quadlets,
+        probes,
         systemd,
         firewalld,
         users,
         refs,
     })
+}
+
+/// Resolve and validate one `[[probe]]` entry (ADR-0017).
+fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>> {
+    raw.iter()
+        .map(|probe| {
+            let entry = match probe {
+                RawProbe::Systemd { unit, enabled } => {
+                    let unit = stencil.resolve(unit)?;
+                    if unit.is_empty() {
+                        bail!("systemd probe: `unit` must not be empty");
+                    }
+                    ProbeEntry::Systemd {
+                        unit,
+                        enabled: *enabled,
+                    }
+                }
+                RawProbe::Tcp {
+                    host,
+                    port,
+                    timeout,
+                } => {
+                    let host = stencil.resolve(host)?;
+                    if host.is_empty() || *port == 0 || *timeout == 0 {
+                        bail!("tcp probe: `host`, `port` and `timeout` must be set (port and timeout > 0)");
+                    }
+                    ProbeEntry::Tcp {
+                        host,
+                        port: *port,
+                        timeout: *timeout,
+                    }
+                }
+                RawProbe::Http { url, timeout } => {
+                    let url = stencil.resolve(url)?;
+                    if !(url.starts_with("http://") || url.starts_with("https://"))
+                        || *timeout == 0
+                    {
+                        bail!("http probe: `url` must start with http:// or https:// and `timeout` must be > 0");
+                    }
+                    ProbeEntry::Http {
+                        url,
+                        timeout: *timeout,
+                    }
+                }
+                RawProbe::Dns { name } => {
+                    let name = stencil.resolve(name)?;
+                    if name.is_empty() {
+                        bail!("dns probe: `name` must not be empty");
+                    }
+                    ProbeEntry::Dns { name }
+                }
+                RawProbe::Firewall { port, service } => match (port, service) {
+                    (Some(port), None) => {
+                        let port = stencil.resolve(port)?;
+                        if port.is_empty() {
+                            bail!("firewall probe: `port` must not be empty");
+                        }
+                        ProbeEntry::FirewallPort { port }
+                    }
+                    (None, Some(service)) => {
+                        let service = stencil.resolve(service)?;
+                        if service.is_empty() {
+                            bail!("firewall probe: `service` must not be empty");
+                        }
+                        ProbeEntry::FirewallService { service }
+                    }
+                    _ => bail!(
+                        "firewall probe: exactly one of `port` or `service` is required"
+                    ),
+                },
+                RawProbe::Container { name } => {
+                    let name = stencil.resolve(name)?;
+                    if name.is_empty() {
+                        bail!("container probe: `name` must not be empty");
+                    }
+                    ProbeEntry::Container { name }
+                }
+            };
+            Ok(entry)
+        })
+        .collect()
 }
 
 /// Resolve the manifest's target choice (ADR-0015): `false` disables the
@@ -2022,6 +2177,79 @@ label = "lab"
     fn quadlet_unknown_state_is_rejected() {
         let content = "[[quadlet]]\nname = \"app\"\nstate = \"gone\"\n";
         assert!(crate::manifest::parse(content).is_err());
+    }
+
+    #[test]
+    fn parses_probe_kinds() {
+        let manifest = crate::manifest::parse(
+            r#"
+[[probe]]
+kind = "systemd"
+unit = "a.socket"
+enabled = true
+
+[[probe]]
+kind = "tcp"
+host = "127.0.0.1"
+port = 443
+
+[[probe]]
+kind = "http"
+url = "https://example.com/health"
+
+[[probe]]
+kind = "dns"
+name = "example.com"
+
+[[probe]]
+kind = "firewall"
+port = "9090/tcp"
+
+[[probe]]
+kind = "container"
+name = "app"
+"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.probes.len(), 6);
+        assert_eq!(
+            manifest.probes[0],
+            ProbeEntry::Systemd {
+                unit: "a.socket".to_string(),
+                enabled: true
+            }
+        );
+        assert_eq!(
+            manifest.probes[1],
+            ProbeEntry::Tcp {
+                host: "127.0.0.1".to_string(),
+                port: 443,
+                timeout: 5
+            }
+        );
+        assert_eq!(
+            manifest.probes[4],
+            ProbeEntry::FirewallPort {
+                port: "9090/tcp".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_probe_entries() {
+        for content in [
+            "[[probe]]\nkind = \"tcp\"\nhost = \"127.0.0.1\"\nport = 0\n",
+            "[[probe]]\nkind = \"http\"\nurl = \"ftp://example.com\"\n",
+            "[[probe]]\nkind = \"firewall\"\nport = \"9090/tcp\"\nservice = \"https\"\n",
+            "[[probe]]\nkind = \"firewall\"\n",
+            "[[probe]]\nkind = \"unknown\"\n",
+            "[[probe]]\nkind = \"systemd\"\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
     }
 
     #[test]
