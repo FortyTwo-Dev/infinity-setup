@@ -81,6 +81,16 @@ dest = "@{variable.tmp_dir}/rustup.sh"
 # source = "@{download.rustup.dest}"
 # dest = "@{variable.tmp_dir}/rustup"
 
+# Repositories cloned at `dest` and converged on re-apply. Without `ref` the
+# checked-out branch is fast-forwarded; with `ref` (branch, tag or commit) the
+# refs are fetched and the checkout is detached at that ref. `sudo` runs every
+# git step as root; local changes and divergences make the apply fail. `dest`'s
+# parent must exist (add a [[file]] mkdir entry).
+# [[git]]
+# repo = "https://github.com/FortyTwo-Dev/dotfiles.git"
+# dest = "@{variable.src_dir}/dotfiles"
+# ref = "v2.1.0"
+
 # Files and directories to manage. `op` is `copy` (default), `move`,
 # `symlink` (source = target, dest = link name) or `mkdir` (no `source`).
 # `mode` (chmod) and `owner` (chown, run with sudo) are optional post-steps.
