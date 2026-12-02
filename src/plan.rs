@@ -1,4 +1,5 @@
 use std::fmt;
+use std::path::PathBuf;
 
 /// A single executable step: a command line plus the metadata needed to run it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +16,10 @@ pub struct Step {
     /// that happens to contain an operator must not switch a plain command to
     /// shell execution.
     pub shell: bool,
+    /// Skip the step when this path exists (`# @creates:`).
+    pub creates: Option<PathBuf>,
+    /// Skip the step when this guard command exits 0 (`# @unless:`).
+    pub unless: Option<Vec<String>>,
     pub sudo: bool,
     pub allowed_exit_codes: Vec<i32>,
 }
@@ -121,6 +126,8 @@ mod tests {
                 command: "dnf install".into(),
                 argv: vec!["dnf".into(), "install".into()],
                 shell: false,
+                creates: None,
+                unless: None,
                 sudo: true,
                 allowed_exit_codes: vec![],
             })],
@@ -135,6 +142,8 @@ mod tests {
             command: "true".into(),
             argv: vec!["true".into()],
             shell: false,
+            creates: None,
+            unless: None,
             sudo: false,
             allowed_exit_codes: vec![],
         });
@@ -178,6 +187,8 @@ mod tests {
             command: String::new(),
             argv: vec![],
             shell: false,
+            creates: None,
+            unless: None,
             sudo: false,
             allowed_exit_codes: vec![100],
         };

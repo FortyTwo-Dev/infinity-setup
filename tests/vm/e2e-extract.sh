@@ -46,6 +46,11 @@ echo "--- plan ---"
 echo "--- apply ---"
 "$BIN" apply "$WORK/extract-test.isetup"
 
+echo "--- apply (second run) ---"
+"$BIN" apply "$WORK/extract-test.isetup" | tee "$WORK/second.log"
+grep -q 'Extract tar archive (skipped:' "$WORK/second.log" ||
+  { echo "the second apply did not skip the extraction" >&2; exit 1; }
+
 # Assertions.
 test -f "$WORK/out/hello.txt"
 grep -q "extract-me" "$WORK/out/hello.txt"

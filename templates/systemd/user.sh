@@ -9,10 +9,12 @@ systemctl --user daemon-reload
 
 # @verb: enable
 # @description: Enable user units
+# @unless: systemctl --user is-enabled @{packages}
 systemctl --user enable @{packages}
 
 # @verb: start
 # @description: Start user units
+# @unless: systemctl --user is-active @{packages}
 systemctl --user start @{packages}
 
 # @verb: restart

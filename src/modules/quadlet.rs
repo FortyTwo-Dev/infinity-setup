@@ -53,7 +53,12 @@ impl Module for QuadletModule {
         // always, the `socket` verb only when socket activation is declared.
         let mut steps = Vec::new();
         for entry in &manifest.quadlets {
-            let item = entry.item(&dirs);
+            let mut item = entry.item(&dirs);
+            if target.is_some() {
+                // Root-owned units must stay readable by the target's user
+                // manager, whatever the process umask (ADR-0014).
+                item.insert("mode".to_string(), "644".to_string());
+            }
             let mut values: BTreeMap<String, VerbValue> = BTreeMap::new();
             values.insert(
                 "container".to_string(),
@@ -326,6 +331,7 @@ socket = ["8443/tcp"]
         let socket = write(&plan.steps[0]);
         assert_eq!(socket.dest, "/etc/systemd/user/traefik.socket");
         assert_eq!(socket.owner, None);
+        assert_eq!(socket.mode.as_deref(), Some("644"));
         assert!(!socket.sudo);
 
         let container = write(&plan.steps[1]);
@@ -334,6 +340,7 @@ socket = ["8443/tcp"]
             "/etc/containers/systemd/users/4711/traefik.container"
         );
         assert_eq!(container.owner, None);
+        assert_eq!(container.mode.as_deref(), Some("644"));
     }
 
     #[test]

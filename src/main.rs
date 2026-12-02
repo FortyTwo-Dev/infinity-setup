@@ -29,6 +29,7 @@ fn main() -> Result<()> {
         Some("detect") => detect(&config),
         Some("plan") | Some("apply") => {
             let (paths, distro) = parse_target_args(&args[2..])?;
+            preflight(&paths, &config, args[1] == "apply")?;
             for path in &paths {
                 if paths.len() > 1 {
                     println!("=== {path} ===");
@@ -39,6 +40,7 @@ fn main() -> Result<()> {
         }
         Some("check") => {
             let (paths, distro) = parse_target_args(&args[2..])?;
+            preflight(&paths, &config, false)?;
             for path in &paths {
                 if paths.len() > 1 {
                     println!("=== {path} ===");
@@ -141,6 +143,22 @@ fn detect(config: &Config) -> Result<()> {
         }
         None => bail!("could not detect distribution"),
     }
+}
+
+/// Load and validate every manifest before the first one runs: a target needs
+/// root, and a malformed later manifest must not leave an earlier one applied
+/// (ADR-0014).
+fn preflight(paths: &[String], config: &Config, root: bool) -> Result<()> {
+    let mut needs_root = false;
+    for path in paths {
+        let manifest = manifest::load(Path::new(path))?;
+        config.check_target(&manifest)?;
+        needs_root |= config.target_name(&manifest).is_some();
+    }
+    if root && needs_root {
+        require_root()?;
+    }
+    Ok(())
 }
 
 /// `target_user` writes root-owned system paths and calls `runuser`, so
@@ -291,6 +309,24 @@ mod tests {
             ..Config::default()
         };
         assert!(check(path.to_str().unwrap(), Some("fedora"), &config).is_err());
+    }
+
+    #[test]
+    fn preflight_accepts_a_manifest_without_a_target() {
+        let path = temp_manifest("preflight-none", "[packages]\ninstall = [\"git\"]\n");
+        let paths = vec![path.to_string_lossy().into_owned()];
+        assert!(preflight(&paths, &Config::default(), true).is_ok());
+    }
+
+    #[test]
+    fn preflight_rejects_a_rootful_target() {
+        let path = temp_manifest("preflight-rootful", "target_user = \"root\"\n");
+        let paths = vec![path.to_string_lossy().into_owned()];
+        let config = Config {
+            user_mode: false,
+            ..Config::default()
+        };
+        assert!(preflight(&paths, &config, false).is_err());
     }
 
     #[test]

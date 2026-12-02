@@ -81,6 +81,8 @@ fn command_step(description: &str, command: String) -> PlanStep {
         command,
         argv,
         shell: false,
+        creates: None,
+        unless: None,
         sudo: false,
         allowed_exit_codes: Vec::new(),
     })
@@ -94,7 +96,7 @@ fn wrap_as_target(step: PlanStep, target: &TargetUser) -> PlanStep {
     let PlanStep::Command(step) = step else {
         return step;
     };
-    let mut argv = vec![
+    let prefix = vec![
         "runuser".to_string(),
         "-u".to_string(),
         target.name.clone(),
@@ -106,6 +108,7 @@ fn wrap_as_target(step: PlanStep, target: &TargetUser) -> PlanStep {
             target.uid
         ),
     ];
+    let mut argv = prefix.clone();
     if step.shell {
         argv.push("sh".to_string());
         argv.push("-c".to_string());
@@ -114,11 +117,20 @@ fn wrap_as_target(step: PlanStep, target: &TargetUser) -> PlanStep {
         argv.extend(step.argv.iter().cloned());
     }
     let command = argv.join(" ");
+    // A guard must run inside the target's session too, or `systemctl --user`
+    // would query the root manager.
+    let unless = step.unless.map(|guard| {
+        let mut guard_argv = prefix;
+        guard_argv.extend(guard);
+        guard_argv
+    });
     PlanStep::Command(Step {
         description: step.description,
         command,
         argv,
         shell: false,
+        creates: step.creates,
+        unless,
         sudo: false,
         allowed_exit_codes: step.allowed_exit_codes,
     })
@@ -423,6 +435,27 @@ mod tests {
             "runuser -u appmgr -- env XDG_RUNTIME_DIR=/run/user/4711 \
              DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4711/bus \
              systemctl --user start a.socket"
+        );
+        assert_eq!(
+            cmd(&plan.steps[3]).unless,
+            Some(
+                [
+                    "runuser",
+                    "-u",
+                    "appmgr",
+                    "--",
+                    "env",
+                    "XDG_RUNTIME_DIR=/run/user/4711",
+                    "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4711/bus",
+                    "systemctl",
+                    "--user",
+                    "is-active",
+                    "a.socket",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect()
+            )
         );
     }
 
