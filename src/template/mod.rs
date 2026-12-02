@@ -1,3 +1,4 @@
+pub mod argv;
 pub mod contract;
 pub mod verbs;
 
@@ -7,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::plan::{PlanStep, Step, needs_shell};
+use crate::plan::{PlanStep, Step};
 use crate::template::contract::{Contract, DistroSpec, VerbKind, VerbSpec};
 use crate::template::verbs::{Verb, parse};
 
@@ -198,28 +199,29 @@ fn steps_for_verb(
     }
 
     let description = verb.description.clone().unwrap_or_else(|| name.to_string());
-    let make = |command: String| {
-        let argv = command.split_whitespace().map(str::to_string).collect();
-        PlanStep::Command(Step {
+    let make = |command: String| -> Result<PlanStep> {
+        let argv = crate::template::argv::tokenize(&command)
+            .map_err(|e| anyhow!("verb `{name}` in `{template}`: {e}"))?;
+        Ok(PlanStep::Command(Step {
             description: description.clone(),
             command,
             argv,
-            shell: needs_shell(&verb.command),
+            shell: crate::template::argv::needs_shell(&verb.command),
             sudo: verb.sudo,
             allowed_exit_codes: verb.exit_codes.clone(),
-        })
+        }))
     };
 
     let steps = match (spec.kind, value) {
         (VerbKind::Flag, VerbValue::Flag(true)) => {
-            vec![make(verb.command.clone())]
+            vec![make(verb.command.clone())?]
         }
         (VerbKind::Flag, VerbValue::Flag(false)) => Vec::new(),
         (VerbKind::List, VerbValue::List(list)) if !list.is_empty() => {
             let mut subs = BTreeMap::new();
             subs.insert("packages".to_string(), list.join(" "));
             match render_command(name, template, spec, &verb.command, &subs)? {
-                Some(command) => vec![make(command)],
+                Some(command) => vec![make(command)?],
                 None => Vec::new(),
             }
         }
@@ -228,7 +230,7 @@ fn steps_for_verb(
             for item in items {
                 let item = with_defaults(item, &spec.defaults);
                 if let Some(command) = render_command(name, template, spec, &verb.command, &item)? {
-                    steps.push(make(command));
+                    steps.push(make(command)?);
                 }
             }
             steps
@@ -255,7 +257,7 @@ fn render_command(
     // decision itself comes from the raw template, never from the value
     // (`Step::shell`), so a plain verb cannot be turned into a shell command
     // by a value containing an operator.
-    if needs_shell(command) {
+    if crate::template::argv::needs_shell(command) {
         for (key, value) in subs {
             if !is_safe_shell_value(value) {
                 bail!(

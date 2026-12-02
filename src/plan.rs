@@ -26,13 +26,6 @@ impl Step {
     }
 }
 
-/// Whether a raw template command contains a shell operator and must run via
-/// `sh -c`.
-pub fn needs_shell(command: &str) -> bool {
-    const OPS: [&str; 7] = ["|", "&&", "||", ">", "<", ";", ">>"];
-    command.split_whitespace().any(|w| OPS.contains(&w))
-}
-
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sudo = if self.sudo { " [sudo]" } else { "" };
@@ -191,17 +184,5 @@ mod tests {
         assert!(step.is_success(0));
         assert!(step.is_success(100));
         assert!(!step.is_success(1));
-    }
-
-    #[test]
-    fn detects_shell_operators_in_a_raw_command() {
-        assert!(needs_shell("echo a | sha256sum -c -"));
-        assert!(needs_shell(
-            "mkdir -p /tmp/a && tar -xf /tmp/a.tar -C /tmp/a"
-        ));
-        assert!(needs_shell(
-            "grep -q x /etc/subuid || usermod --add-subuids 1-2 x"
-        ));
-        assert!(!needs_shell("dnf install -y git"));
     }
 }
