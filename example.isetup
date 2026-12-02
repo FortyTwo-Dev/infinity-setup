@@ -111,6 +111,8 @@ mode = "755"
 # reload = true
 # start = ["traefik.socket"]
 # restart = []
+# is-active = ["traefik.socket"]   # informational; exit 3/4 accepted
+# is-enabled = ["traefik.socket"]  # informational; exit 1 accepted
 
 # Permanent firewalld rules. The keys of [firewalld] are verb names declared in
 # templates/firewalld/contract.toml, and the contract owns the execution order:
@@ -123,6 +125,7 @@ mode = "755"
 # add-service = ["https"]
 # remove-service = []
 # add-rich-rule = ["rule family=ipv4 source address=10.0.0.0/8 accept"]
+# query-port = ["9090/tcp"]       # informational; exit 1 accepted
 #
 # Forward ports: one item per [[firewalld.forward]] entry, feeding the
 # @{port}, @{proto} and @{to_port} placeholders of the forward verb.
