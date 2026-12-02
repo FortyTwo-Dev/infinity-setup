@@ -135,6 +135,33 @@ mode = "755"
 # owner = "appmgr:appmgr"
 # recursive = true
 
+# Podman storage and registry operations, run in the target account's session
+# after [[file]] and before [[quadlet]]. Secrets are read from files and piped
+# on stdin; never put a secret in the manifest. A pull must be digest-pinned.
+# [[podman.network]]
+# name = "services"
+# subnet = "10.89.0.0/24"
+#
+# [[podman.secret]]
+# name = "registry_password"
+# file = "/root/registry.pass"
+#
+# A login needs the registry already running: deploy it in an earlier manifest.
+# [[podman.login]]
+# registry = "registry.atnasuite.internal:9443"
+# username = "atna"
+# password_file = "/root/registry.pass"
+#
+# [[podman.build]]
+# context = "/opt/atna/bind"
+# containerfile = "Containerfile"
+# tag = "localhost/atna-bind:1.0.0"
+# # force = true      # rebuild even if the tag exists
+# # digest = "..."    # optional expected local image ID
+#
+# [[podman.pull]]
+# image = "docker.io/traefik/whoami:v1.10.3@sha256:..."
+
 # Containerized services as quadlet units. `state = "present"` (default)
 # deploys; `state = "absent"` leaves the unit removal to the cleanup module,
 # after [systemd] stop/disable.

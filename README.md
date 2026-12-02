@@ -33,6 +33,54 @@ concrete commands.
 See `docs/` for conventions, architecture decisions, testing policy, and git
 workflow.
 
+## Manifest sections
+
+Each section is optional; `example.isetup` documents every field and the ADRs in
+`docs/decisions/` record the design.
+
+- `[packages]` and `[packages.distro.<id>]` — update, upgrade, install, remove,
+  autoremove, with per-distribution overrides.
+- `[[users.*]]` — groups, system and login accounts, uid/gid, home, shell,
+  subordinate ids, linger, removal.
+- `[[download]]`, `[[extract]]`, `[[git]]` — fetch a file, an archive or a
+  repository; git converges a checkout at a branch, tag or commit.
+- `[podman]` — networks, secrets, registry logins, builds and digest-pinned
+  pulls in the target account's rootless storage. Secrets are read from files
+  and piped on stdin; they never appear in the manifest, the plan or the logs.
+- `[[file]]` — copy, move, symlink, mkdir, remove, remove-dir, inline content,
+  managed block, mode/owner (recursive when asked).
+- `[[quadlet]]`, `[systemd]` — container units and the systemd verbs
+  (reload/enable/start/restart/stop/disable/status/is-active/is-enabled).
+- `[firewalld]` — permanent ports, services, forward ports, rich rules and
+  queries.
+- `[[command]]` — a one-off command with an explicit argv (no shell string),
+  `sudo`, and `creates`/`unless` guards.
+- `[[probe]]` — strict systemd, TCP, HTTP(S), DNS, firewall and container
+  checks; a failing probe stops the apply.
+
+## Multiple manifests
+
+`plan`, `apply` and `check` accept several manifests and process them in order:
+
+```bash
+infinity-setup check bootstrap.isetup apps.isetup
+infinity-setup apply bootstrap.isetup apps.isetup
+```
+
+Before the first effect, every plan and template is validated, so a broken
+later manifest cannot leave an earlier one half-applied. A later manifest may
+target an account an earlier one creates: validation uses a synthetic target,
+then apply resolves the real account.
+
+The uninstall order is explicit: `[systemd]` stop/disable, then a
+`[[quadlet]]` entry with `state = "absent"` (removed by the cleanup phase after
+systemd), then the account removal in a second manifest, because `[users]` runs
+before systemd.
+
+`[[command]]` and `[[git]]` run as the invoking identity, not in a
+`target_user` session; `[podman]`, `[systemd]` and `[[probe]]` enter the target
+session when the manifest targets one.
+
 ## Usage
 
 ```
