@@ -19,6 +19,8 @@ mkdir -p "$WORK/src"
 # Fixtures.
 echo "file-module-payload" > "$WORK/src/payload.txt"
 echo "to-be-moved" > "$WORK/src/movable.txt"
+# A path with a space must reach cp as one argument (ADR-0013).
+echo "space-payload" > "$WORK/src/payload space.txt"
 
 # Manifest: refs resolved at parse time (@{variable.*}); the copy entry also
 # carries a mode, the move entry an owner, so both yield a second step. The
@@ -38,6 +40,10 @@ mode = "600"
 source = "@{variable.work}/src/payload.txt"
 dest = "@{variable.work}/out/copied.txt"
 mode = "640"
+
+[[file]]
+source = "@{variable.work}/src/payload space.txt"
+dest = "@{variable.work}/out/copied space.txt"
 
 [[file]]
 op = "mkdir"
@@ -72,6 +78,9 @@ grep -qF "$EXPECTED" "$WORK/out/config.json"
 test -f "$WORK/out/copied.txt"
 cmp "$WORK/src/payload.txt" "$WORK/out/copied.txt"
 [ "$(stat -c %a "$WORK/out/copied.txt")" = "640" ]
+# The path with a space was copied as one argument (ADR-0013).
+test -f "$WORK/out/copied space.txt"
+cmp "$WORK/src/payload space.txt" "$WORK/out/copied space.txt"
 test -f "$WORK/out/moved.txt"
 test ! -e "$WORK/src/movable.txt"
 [ "$(stat -c %U "$WORK/out/moved.txt")" = "$USER" ]

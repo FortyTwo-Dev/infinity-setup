@@ -28,6 +28,7 @@ cat > "$WORK/firewalld-test.isetup" <<'EOF'
 [firewalld]
 reload = true
 add-port = ["9090/tcp"]
+add-rich-rule = ["rule family=ipv4 source address=10.0.0.0/8 accept"]
 
 [[firewalld.forward]]
 port = 443
@@ -69,6 +70,13 @@ PORTS="$(sudo firewall-cmd --list-ports)"
 echo "firewall-cmd --list-ports: $PORTS"
 echo "$PORTS" | grep -q '9090/tcp' || { echo "missing 9090/tcp" >&2; exit 1; }
 sudo firewall-cmd --permanent --list-ports | grep -q '9090/tcp'
+
+# The rich rule contains spaces and must reach firewall-cmd as one argument;
+# the tokenizer keeps the quoted value whole (ADR-0013).
+RULES="$(sudo firewall-cmd --list-rich-rules)"
+echo "firewall-cmd --list-rich-rules: $RULES"
+echo "$RULES" | grep -q '10.0.0.0/8' || { echo "missing rich rule 10.0.0.0/8" >&2; exit 1; }
+sudo firewall-cmd --permanent --list-rich-rules | grep -q '10.0.0.0/8'
 
 # Negative: an unknown verb must fail against the contract, before anything
 # runs, and the error lists the known verbs.
