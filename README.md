@@ -85,6 +85,12 @@ The uninstall order is explicit: `[systemd]` stop/disable, then a
 systemd), then the account removal in a second manifest, because `[users]` runs
 before systemd.
 
+A TLS `restart` needs the consumer unit to exist: use
+`[systemd] restart-if-changed` on a first deploy, and a TLS-only renewal
+manifest (with `restart`) afterwards. The TLS module runs before
+`quadlet`/`systemd`, so a `restart` in a first-deploy manifest would target a
+unit that does not exist yet.
+
 `[[command]]` and `[[git]]` run as the invoking identity, not in a
 `target_user` session; `[podman]`, `[systemd]` and `[[probe]]` enter the target
 session when the manifest targets one.

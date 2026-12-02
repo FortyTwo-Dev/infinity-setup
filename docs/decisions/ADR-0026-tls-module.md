@@ -94,6 +94,14 @@ one, as the invoking user in rootless mode, and through `sudo` in rootful mode.
 The target's user manager is expected to be running (it is, for a rootless
 service); the module does not duplicate the systemd prelude.
 
+`restart` requires the consumer unit to exist when the TLS entry runs. The TLS
+module is before `quadlet`/`systemd`, so **do not set `restart` in a
+first-deploy manifest that also creates the unit**: use
+`[systemd] restart-if-changed` in that same manifest instead (the TLS `Changed`
+flag is global and systemd runs after TLS), or run a separate TLS-only renewal
+manifest after the application. The e2e creates the consumer in an earlier
+manifest and exercises the renewal shape.
+
 An intermediate CA, HSM, CRL/OCSP or a non-standard chain stays a
 `[[command]]` with explicit argv; the module does not try to model it.
 
@@ -105,8 +113,9 @@ An intermediate CA, HSM, CRL/OCSP or a non-standard chain stays a
   path is typed while `config` and `[[command]]` keep the advanced cases open.
 - **Negative**: the root is create-only (replacing it is a manual removal); a
   leaf `owner` is a host account name the operator must create; a restart runs
-  only when the certificate was written in the same apply, and the target user
-  manager must already be up;
+  only when the certificate was written in the same apply, requires the unit to
+  already exist (first deploy uses `[systemd] restart-if-changed`), and the
+  target user manager must already be up;
   a root `config` must define its own CA extensions; the module does not manage
   CRL/OCSP/intermediate chains; trust refreshes on every apply; reloading the
   consumer is explicit; OpenSSL 3 is required for `-copy_extensions copy`.
