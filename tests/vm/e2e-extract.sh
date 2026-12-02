@@ -59,4 +59,24 @@ grep -q 'Extract tar archive (skipped:' "$WORK/second.log" ||
 # Assertions.
 test -f "$WORK/out/hello.txt"
 grep -q "extract-me" "$WORK/out/hello.txt"
+
+# A 7z archive (the 7zip package on Rocky, p7zip-full on Debian).
+if ! command -v 7z >/dev/null 2>&1; then
+  if command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y epel-release >/dev/null
+    sudo dnf install -y 7zip >/dev/null
+  elif command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get install -y p7zip-full >/dev/null
+  fi
+fi
+(cd "$WORK/payload" && 7z a "$WORK/payload.7z" hello.txt >/dev/null)
+cat > "$WORK/sevenz.isetup" <<EOF
+[[extract]]
+source = "$WORK/payload.7z"
+dest = "$WORK/out7z"
+EOF
+"$BIN" apply "$WORK/sevenz.isetup"
+test -f "$WORK/out7z/hello.txt"
+grep -q "extract-me" "$WORK/out7z/hello.txt"
+
 echo "E2E_EXTRACT_OK"
