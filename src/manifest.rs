@@ -94,6 +94,17 @@ pub enum QuadletState {
     Absent,
 }
 
+/// One `[[git]]` entry (ADR-0019): a repository checked out at `dest`, at
+/// `reference` when present or at the remote default branch otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitEntry {
+    pub repo: String,
+    pub dest: String,
+    /// The `ref` field: a branch, tag or commit; detached when set.
+    pub reference: Option<String>,
+    pub sudo: bool,
+}
+
 /// One `[[command]]` entry (ADR-0018): an explicit argv run by the command
 /// module, with the ADR-0014 guards and an optional `sudo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,6 +416,8 @@ pub struct Manifest {
     pub downloads: Vec<DownloadEntry>,
     /// Extract entries from `[[extract]]` tables.
     pub extracts: Vec<ExtractEntry>,
+    /// Git entries from `[[git]]` tables (ADR-0019), resolved at parse time.
+    pub git: Vec<GitEntry>,
     /// File entries from `[[file]]` tables.
     pub files: Vec<FileEntry>,
     /// Quadlet entries from `[[quadlet]]` tables.
@@ -455,6 +468,8 @@ struct RawManifest {
     #[serde(default)]
     extract: Vec<RawExtract>,
     #[serde(default)]
+    git: Vec<RawGit>,
+    #[serde(default)]
     file: Vec<RawFile>,
     #[serde(default)]
     quadlet: Vec<RawQuadlet>,
@@ -483,6 +498,18 @@ struct RawExtract {
     source: String,
     dest: String,
     format: Option<String>,
+}
+
+/// One `[[git]]` entry (ADR-0019): `ref` is a branch, tag or commit.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGit {
+    repo: String,
+    dest: String,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    #[serde(default)]
+    sudo: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -626,6 +653,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         variables: raw.variable.clone(),
         downloads: Vec::new(),
         extracts: Vec::new(),
+        git: Vec::new(),
         files: Vec::new(),
         quadlets: Vec::new(),
         probes: Vec::new(),
@@ -669,6 +697,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
             format: e.format.clone(),
         });
     }
+    let git = parse_git(&stencil, &raw.git)?;
 
     // File entries resolve last: they may reference download dests as well.
     let mut files = Vec::new();
@@ -752,6 +781,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         variables: raw.variable,
         downloads,
         extracts,
+        git,
         files,
         quadlets,
         probes,
@@ -840,6 +870,41 @@ fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>>
                 }
             };
             Ok(entry)
+        })
+        .collect()
+}
+
+/// Resolve and validate one `[[git]]` entry (ADR-0019).
+fn parse_git(stencil: &Manifest, raw: &[RawGit]) -> Result<Vec<GitEntry>> {
+    raw.iter()
+        .map(|entry| {
+            let repo = stencil.resolve(&entry.repo)?;
+            if repo.trim().is_empty() {
+                bail!("git entry: `repo` must not be empty");
+            }
+            let dest = stencil.resolve(&entry.dest)?;
+            if dest.trim().is_empty() {
+                bail!("git entry for `{repo}`: `dest` must not be empty");
+            }
+            let reference = entry
+                .reference
+                .as_ref()
+                .map(|reference| stencil.resolve(reference))
+                .transpose()?;
+            if let Some(reference) = &reference {
+                if reference.trim().is_empty() {
+                    bail!("git entry for `{dest}`: `ref` must not be empty");
+                }
+                if reference.starts_with('-') {
+                    bail!("git entry for `{dest}`: `ref` must not start with `-`");
+                }
+            }
+            Ok(GitEntry {
+                repo,
+                dest,
+                reference,
+                sudo: entry.sudo,
+            })
         })
         .collect()
 }
@@ -2421,6 +2486,71 @@ creates = "@{variable.apps_dir}/.initialized"
             manifest.commands[0].creates.as_deref(),
             Some("/opt/apps/.initialized")
         );
+    }
+
+    #[test]
+    fn parses_git_entries() {
+        let manifest = crate::manifest::parse(
+            r#"
+[[git]]
+repo = "https://example.com/dotfiles.git"
+dest = "/opt/dotfiles"
+ref = "v2.1.0"
+sudo = true
+
+[[git]]
+repo = "https://example.com/app.git"
+dest = "/opt/app"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.git[0],
+            GitEntry {
+                repo: "https://example.com/dotfiles.git".to_string(),
+                dest: "/opt/dotfiles".to_string(),
+                reference: Some("v2.1.0".to_string()),
+                sudo: true,
+            }
+        );
+        assert_eq!(manifest.git[1].reference, None);
+        assert!(!manifest.git[1].sudo);
+    }
+
+    #[test]
+    fn rejects_invalid_git_entries() {
+        for content in [
+            "[[git]]\ndest = \"/opt/app\"\n",
+            "[[git]]\nrepo = \"https://example.com/app.git\"\n",
+            "[[git]]\nrepo = \"\"\ndest = \"/opt/app\"\n",
+            "[[git]]\nrepo = \"https://example.com/app.git\"\ndest = \"\"\n",
+            "[[git]]\nrepo = \"https://example.com/app.git\"\ndest = \"/opt/app\"\nref = \"\"\n",
+            "[[git]]\nrepo = \"https://example.com/app.git\"\ndest = \"/opt/app\"\nref = \"--upload-pack=evil\"\n",
+            "[[git]]\nrepo = \"https://example.com/app.git\"\ndest = \"/opt/app\"\nbogus = 1\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_variables_in_git() {
+        let manifest = crate::manifest::parse(
+            r#"
+[variable]
+src_dir = "/home/app/src"
+
+[[git]]
+repo = "https://example.com/app.git"
+dest = "@{variable.src_dir}/app"
+ref = "main"
+"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.git[0].dest, "/home/app/src/app");
+        assert_eq!(manifest.git[0].reference.as_deref(), Some("main"));
     }
 
     #[test]
