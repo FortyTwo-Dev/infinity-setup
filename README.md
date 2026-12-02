@@ -20,6 +20,11 @@ install = ["git", "curl", "htop"]
 install = ["git", "curl", "htop", "base-devel"]
 ```
 
+A manifest can target another account's rootless session with
+`target_user = "appmgr"` at the top of the file, or `target_user = false` to
+ignore the machine default from the config. A `user_mode` key overrides the
+config's rootless/rootful choice for that manifest.
+
 The commands themselves live outside the code, in `templates/`: a
 `contract.toml` declares the supported distributions and verbs, while
 per-package-manager templates (`dnf.sh`, `apt.sh`, `pacman.sh`) carry the
