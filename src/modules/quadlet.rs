@@ -395,4 +395,51 @@ socket = ["8443/tcp"]
             .unwrap();
         assert!(plan.is_empty());
     }
+
+    #[test]
+    fn container_fields_are_rendered() {
+        let module = QuadletModule;
+        let manifest = manifest_with(
+            r#"
+[[quadlet]]
+name = "app"
+template = "app.unit"
+image = "docker.io/library/alpine@sha256:abc"
+network = ["services", "container:wg-easy"]
+secret = ["db_password:DB_PASSWORD", "tls"]
+environment = ["TZ=UTC"]
+exec = "/usr/bin/sleep infinity"
+auto_update = "registry"
+working_dir = "/tmp"
+
+[quadlet.healthcheck]
+cmd = "test -f /tmp/healthy"
+interval = "10s"
+retries = 3
+timeout = "5s"
+start_period = "2s"
+"#,
+        );
+        let plan = module
+            .plan("fedora", &manifest, &Config::default())
+            .unwrap();
+        let content = &write(&plan.steps[0]).content;
+        for line in [
+            "Network=services",
+            "Network=container:wg-easy",
+            "Secret=db_password,type=env,target=DB_PASSWORD",
+            "Secret=tls",
+            "Environment=TZ=UTC",
+            "Exec=/usr/bin/sleep infinity",
+            "WorkingDir=/tmp",
+            "AutoUpdate=registry",
+            "HealthCmd=test -f /tmp/healthy",
+            "HealthInterval=10s",
+            "HealthRetries=3",
+            "HealthTimeout=5s",
+            "HealthStartPeriod=2s",
+        ] {
+            assert!(content.contains(line), "missing `{line}` in:\n{content}");
+        }
+    }
 }

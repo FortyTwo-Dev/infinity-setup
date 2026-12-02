@@ -25,6 +25,13 @@ Description=@{name}
 [Container]
 Image=@{image}
 ContainerName=@{container_name}
+@{network_lines}
+@{secret_lines}
+@{environment_lines}
+@{exec_line}
+@{working_dir_line}
+@{auto_update_line}
+@{healthcheck_lines}
 @{publish_lines}
 @{volume_lines}
 @{env_file_lines}
