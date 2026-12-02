@@ -188,11 +188,14 @@ mode = "755"
 
 # systemd units to reload/start/restart after the files above are in place.
 # Rootless (user_mode = true, default) drives `systemctl --user`; rootful
-# drives the system manager under sudo.
+# drives the system manager under sudo. `restart-if-changed` restarts a unit
+# only when a file/quadlet write changed during this apply; `restart` is
+# always unconditional.
 # [systemd]
 # reload = true
 # start = ["traefik.socket"]
 # restart = []
+# restart-if-changed = ["traefik.service", "bind.service"]
 # is-active = ["traefik.socket"]   # informational; exit 3/4 accepted
 # is-enabled = ["traefik.socket"]  # informational; exit 1 accepted
 
