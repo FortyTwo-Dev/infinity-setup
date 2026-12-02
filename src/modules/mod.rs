@@ -6,6 +6,7 @@ pub mod file;
 pub mod firewalld;
 pub mod git;
 pub mod packages;
+pub mod podman;
 pub mod probe;
 pub mod quadlet;
 pub mod registry;

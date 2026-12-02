@@ -94,6 +94,68 @@ pub enum QuadletState {
     Absent,
 }
 
+/// Podman storage and registry operations (ADR-0021): networks, secrets,
+/// logins, builds and digest-pinned pulls.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PodmanSpec {
+    pub networks: Vec<PodmanNetwork>,
+    pub secrets: Vec<PodmanSecret>,
+    pub logins: Vec<PodmanLogin>,
+    pub builds: Vec<PodmanBuild>,
+    pub pulls: Vec<PodmanPull>,
+}
+
+impl PodmanSpec {
+    /// Whether the section declares no operation at all.
+    pub fn is_empty(&self) -> bool {
+        self.networks.is_empty()
+            && self.secrets.is_empty()
+            && self.logins.is_empty()
+            && self.builds.is_empty()
+            && self.pulls.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodmanNetwork {
+    pub name: String,
+    pub subnet: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodmanSecret {
+    pub name: String,
+    /// File read by the engine (root during apply) and piped to
+    /// `podman secret create`; its content never enters argv or the plan.
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodmanLogin {
+    pub registry: String,
+    pub username: String,
+    /// File read by the engine and piped with `--password-stdin`.
+    pub password_file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodmanBuild {
+    pub context: String,
+    pub containerfile: String,
+    pub tag: String,
+    /// Rebuild even when the tag already exists.
+    pub force: bool,
+    /// Optional expected image ID, compared after the build.
+    pub digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodmanPull {
+    pub image: String,
+    /// The `sha256:` digest parsed from `image`, verified after the pull.
+    pub digest: String,
+}
+
 /// One `[[git]]` entry (ADR-0019): a repository checked out at `dest`, at
 /// `reference` when present or at the remote default branch otherwise.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,6 +480,8 @@ pub struct Manifest {
     pub extracts: Vec<ExtractEntry>,
     /// Git entries from `[[git]]` tables (ADR-0019), resolved at parse time.
     pub git: Vec<GitEntry>,
+    /// Podman operations from the `[podman]` section (ADR-0021).
+    pub podman: PodmanSpec,
     /// File entries from `[[file]]` tables.
     pub files: Vec<FileEntry>,
     /// Quadlet entries from `[[quadlet]]` tables.
@@ -470,6 +534,8 @@ struct RawManifest {
     #[serde(default)]
     git: Vec<RawGit>,
     #[serde(default)]
+    podman: RawPodman,
+    #[serde(default)]
     file: Vec<RawFile>,
     #[serde(default)]
     quadlet: Vec<RawQuadlet>,
@@ -510,6 +576,61 @@ struct RawGit {
     reference: Option<String>,
     #[serde(default)]
     sudo: bool,
+}
+
+/// The `[podman]` section (ADR-0021): nested arrays of tables.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPodman {
+    #[serde(default)]
+    network: Vec<RawPodmanNetwork>,
+    #[serde(default)]
+    secret: Vec<RawPodmanSecret>,
+    #[serde(default)]
+    login: Vec<RawPodmanLogin>,
+    #[serde(default)]
+    build: Vec<RawPodmanBuild>,
+    #[serde(default)]
+    pull: Vec<RawPodmanPull>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPodmanNetwork {
+    name: String,
+    subnet: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPodmanSecret {
+    name: String,
+    file: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPodmanLogin {
+    registry: String,
+    username: String,
+    password_file: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPodmanBuild {
+    context: String,
+    containerfile: Option<String>,
+    tag: String,
+    #[serde(default)]
+    force: bool,
+    digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPodmanPull {
+    image: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -654,6 +775,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         downloads: Vec::new(),
         extracts: Vec::new(),
         git: Vec::new(),
+        podman: PodmanSpec::default(),
         files: Vec::new(),
         quadlets: Vec::new(),
         probes: Vec::new(),
@@ -698,6 +820,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         });
     }
     let git = parse_git(&stencil, &raw.git)?;
+    let podman = parse_podman(&stencil, &raw.podman)?;
 
     // File entries resolve last: they may reference download dests as well.
     let mut files = Vec::new();
@@ -782,6 +905,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         downloads,
         extracts,
         git,
+        podman,
         files,
         quadlets,
         probes,
@@ -872,6 +996,133 @@ fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>>
             Ok(entry)
         })
         .collect()
+}
+
+/// Resolve and validate the `[podman]` section (ADR-0021).
+fn parse_podman(stencil: &Manifest, raw: &RawPodman) -> Result<PodmanSpec> {
+    let mut networks = Vec::new();
+    for network in &raw.network {
+        let name = stencil.resolve(&network.name)?;
+        if name.trim().is_empty() {
+            bail!("podman network: `name` must not be empty");
+        }
+        let subnet = network
+            .subnet
+            .as_ref()
+            .map(|subnet| stencil.resolve(subnet))
+            .transpose()?;
+        if let Some(subnet) = &subnet
+            && subnet.trim().is_empty()
+        {
+            bail!("podman network `{name}`: `subnet` must not be empty");
+        }
+        networks.push(PodmanNetwork { name, subnet });
+    }
+
+    let mut secrets = Vec::new();
+    for secret in &raw.secret {
+        let name = stencil.resolve(&secret.name)?;
+        if name.trim().is_empty() {
+            bail!("podman secret: `name` must not be empty");
+        }
+        let file = stencil.resolve(&secret.file)?;
+        if file.trim().is_empty() {
+            bail!("podman secret `{name}`: `file` must not be empty");
+        }
+        secrets.push(PodmanSecret { name, file });
+    }
+
+    let mut logins = Vec::new();
+    for login in &raw.login {
+        let registry = stencil.resolve(&login.registry)?;
+        if registry.trim().is_empty() {
+            bail!("podman login: `registry` must not be empty");
+        }
+        let username = stencil.resolve(&login.username)?;
+        if username.trim().is_empty() {
+            bail!("podman login for `{registry}`: `username` must not be empty");
+        }
+        let password_file = stencil.resolve(&login.password_file)?;
+        if password_file.trim().is_empty() {
+            bail!("podman login for `{registry}`: `password_file` must not be empty");
+        }
+        logins.push(PodmanLogin {
+            registry,
+            username,
+            password_file,
+        });
+    }
+
+    let mut builds = Vec::new();
+    for build in &raw.build {
+        let context = stencil.resolve(&build.context)?;
+        if context.trim().is_empty() {
+            bail!("podman build: `context` must not be empty");
+        }
+        let tag = stencil.resolve(&build.tag)?;
+        if tag.trim().is_empty() {
+            bail!("podman build for `{context}`: `tag` must not be empty");
+        }
+        let containerfile = build
+            .containerfile
+            .as_ref()
+            .map(|file| stencil.resolve(file))
+            .transpose()?
+            .unwrap_or_else(|| "Containerfile".to_string());
+        if containerfile.trim().is_empty() {
+            bail!("podman build for `{tag}`: `containerfile` must not be empty");
+        }
+        let digest = build
+            .digest
+            .as_ref()
+            .map(|digest| stencil.resolve(digest))
+            .transpose()?;
+        if let Some(digest) = &digest
+            && digest.trim().is_empty()
+        {
+            bail!("podman build for `{tag}`: `digest` must not be empty");
+        }
+        builds.push(PodmanBuild {
+            context,
+            containerfile,
+            tag,
+            force: build.force,
+            digest,
+        });
+    }
+
+    let mut pulls = Vec::new();
+    for pull in &raw.pull {
+        let image = stencil.resolve(&pull.image)?;
+        if image.trim().is_empty() {
+            bail!("podman pull: `image` must not be empty");
+        }
+        let Some(digest) = pull_digest(&image) else {
+            bail!(
+                "podman pull: `image` must be pinned by digest (`{image}` -> `<image>@sha256:<64 hex>`)"
+            );
+        };
+        pulls.push(PodmanPull { image, digest });
+    }
+
+    Ok(PodmanSpec {
+        networks,
+        secrets,
+        logins,
+        builds,
+        pulls,
+    })
+}
+
+/// The `sha256:<64 hex>` digest of a digest-pinned image reference.
+fn pull_digest(image: &str) -> Option<String> {
+    let (_, digest) = image.rsplit_once('@')?;
+    let hex = digest.strip_prefix("sha256:")?;
+    if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(digest.to_string())
+    } else {
+        None
+    }
 }
 
 /// Resolve and validate one `[[git]]` entry (ADR-0019).
@@ -2551,6 +2802,140 @@ ref = "main"
         .unwrap();
         assert_eq!(manifest.git[0].dest, "/home/app/src/app");
         assert_eq!(manifest.git[0].reference.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn parses_the_podman_section() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let manifest = crate::manifest::parse(&format!(
+            r#"
+[[podman.network]]
+name = "services"
+subnet = "10.89.0.0/24"
+
+[[podman.secret]]
+name = "registry_password"
+file = "/root/registry.pass"
+
+[[podman.login]]
+registry = "registry.atnasuite.internal:9443"
+username = "atna"
+password_file = "/root/registry.pass"
+
+[[podman.build]]
+context = "/opt/atna/bind"
+tag = "localhost/atna-bind:1.0.0"
+
+[[podman.build]]
+context = "/opt/other"
+containerfile = "Dockerfile"
+tag = "localhost/other:1"
+force = true
+digest = "sha256:abc"
+
+[[podman.pull]]
+image = "docker.io/library/alpine@sha256:{digest}"
+"#
+        ))
+        .unwrap();
+
+        assert_eq!(
+            manifest.podman.networks[0],
+            PodmanNetwork {
+                name: "services".to_string(),
+                subnet: Some("10.89.0.0/24".to_string()),
+            }
+        );
+        assert_eq!(
+            manifest.podman.secrets[0],
+            PodmanSecret {
+                name: "registry_password".to_string(),
+                file: "/root/registry.pass".to_string(),
+            }
+        );
+        assert_eq!(
+            manifest.podman.logins[0],
+            PodmanLogin {
+                registry: "registry.atnasuite.internal:9443".to_string(),
+                username: "atna".to_string(),
+                password_file: "/root/registry.pass".to_string(),
+            }
+        );
+        assert_eq!(
+            manifest.podman.builds[0],
+            PodmanBuild {
+                context: "/opt/atna/bind".to_string(),
+                containerfile: "Containerfile".to_string(),
+                tag: "localhost/atna-bind:1.0.0".to_string(),
+                force: false,
+                digest: None,
+            }
+        );
+        assert!(manifest.podman.builds[1].force);
+        assert_eq!(
+            manifest.podman.builds[1].containerfile.as_str(),
+            "Dockerfile"
+        );
+        assert_eq!(
+            manifest.podman.pulls[0],
+            PodmanPull {
+                image: format!("docker.io/library/alpine@sha256:{digest}"),
+                digest: format!("sha256:{digest}"),
+            }
+        );
+        assert!(!manifest.podman.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_podman_entries() {
+        for content in [
+            "[[podman.network]]\nname = \"\"\n",
+            "[[podman.network]]\nname = \"services\"\nsubnet = \"\"\n",
+            "[[podman.network]]\nname = \"services\"\nbogus = 1\n",
+            "[[podman.secret]]\nname = \"\"\nfile = \"/x\"\n",
+            "[[podman.secret]]\nname = \"s\"\nfile = \"\"\n",
+            "[[podman.login]]\nregistry = \"\"\nusername = \"u\"\npassword_file = \"/x\"\n",
+            "[[podman.login]]\nregistry = \"r\"\nusername = \"\"\npassword_file = \"/x\"\n",
+            "[[podman.login]]\nregistry = \"r\"\nusername = \"u\"\npassword_file = \"\"\n",
+            "[[podman.build]]\ncontext = \"\"\ntag = \"t\"\n",
+            "[[podman.build]]\ncontext = \"/c\"\ntag = \"\"\n",
+            "[[podman.build]]\ncontext = \"/c\"\ntag = \"t\"\ncontainerfile = \"\"\n",
+            "[[podman.build]]\ncontext = \"/c\"\ntag = \"t\"\ndigest = \"\"\n",
+            "[[podman.pull]]\nimage = \"docker.io/library/alpine:latest\"\n",
+            "[[podman.pull]]\nimage = \"docker.io/library/alpine@sha256:abc\"\n",
+            "[[podman.pull]]\nimage = \"docker.io/library/alpine@sha256:zz\"\n",
+            "[[podman.pull]]\nimage = \"docker.io/library/alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\nbogus = 1\n",
+            "[podman]\nbogus = 1\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_variables_in_podman() {
+        let manifest = crate::manifest::parse(
+            r#"
+[variable]
+apps_dir = "/opt/apps"
+
+[[podman.secret]]
+name = "token"
+file = "@{variable.apps_dir}/token"
+
+[[podman.build]]
+context = "@{variable.apps_dir}/bind"
+tag = "localhost/bind:1"
+
+[[podman.pull]]
+image = "docker.io/library/alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.podman.secrets[0].file, "/opt/apps/token");
+        assert_eq!(manifest.podman.builds[0].context, "/opt/apps/bind");
     }
 
     #[test]

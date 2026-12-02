@@ -73,12 +73,36 @@ pub struct ProbeStep {
     pub kind: ProbeKind,
 }
 
+/// A command fed from a file instead of argv (ADR-0021): a secret never enters
+/// the plan, the argv or the logs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdinStep {
+    pub description: String,
+    pub argv: Vec<String>,
+    pub stdin_file: PathBuf,
+    /// Skip the step when this guard argv exits 0 (ADR-0014).
+    pub unless: Option<Vec<String>>,
+    pub sudo: bool,
+}
+
+/// A command whose standard output must match an expected value, e.g. an image
+/// digest (ADR-0021).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyStep {
+    pub description: String,
+    pub argv: Vec<String>,
+    pub expected_stdout: Option<String>,
+    pub sudo: bool,
+}
+
 /// One action of a plan: run a command, write a file, or verify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanStep {
     Command(Step),
     Write(WriteStep),
     Probe(ProbeStep),
+    Stdin(StdinStep),
+    Verify(VerifyStep),
 }
 
 /// Test accessors: the runner dispatches on the variant, the tests read one.
@@ -88,7 +112,9 @@ impl PlanStep {
     pub fn as_command(&self) -> Option<&Step> {
         match self {
             PlanStep::Command(step) => Some(step),
-            PlanStep::Write(_) | PlanStep::Probe(_) => None,
+            PlanStep::Write(_) | PlanStep::Probe(_) | PlanStep::Stdin(_) | PlanStep::Verify(_) => {
+                None
+            }
         }
     }
 
@@ -96,7 +122,10 @@ impl PlanStep {
     pub fn as_write(&self) -> Option<&WriteStep> {
         match self {
             PlanStep::Write(write) => Some(write),
-            PlanStep::Command(_) | PlanStep::Probe(_) => None,
+            PlanStep::Command(_)
+            | PlanStep::Probe(_)
+            | PlanStep::Stdin(_)
+            | PlanStep::Verify(_) => None,
         }
     }
 
@@ -104,7 +133,31 @@ impl PlanStep {
     pub fn as_probe(&self) -> Option<&ProbeStep> {
         match self {
             PlanStep::Probe(probe) => Some(probe),
-            PlanStep::Command(_) | PlanStep::Write(_) => None,
+            PlanStep::Command(_)
+            | PlanStep::Write(_)
+            | PlanStep::Stdin(_)
+            | PlanStep::Verify(_) => None,
+        }
+    }
+
+    /// The inner stdin step, when this is one.
+    pub fn as_stdin(&self) -> Option<&StdinStep> {
+        match self {
+            PlanStep::Stdin(step) => Some(step),
+            PlanStep::Command(_)
+            | PlanStep::Write(_)
+            | PlanStep::Probe(_)
+            | PlanStep::Verify(_) => None,
+        }
+    }
+
+    /// The inner verify step, when this is one.
+    pub fn as_verify(&self) -> Option<&VerifyStep> {
+        match self {
+            PlanStep::Verify(step) => Some(step),
+            PlanStep::Command(_) | PlanStep::Write(_) | PlanStep::Probe(_) | PlanStep::Stdin(_) => {
+                None
+            }
         }
     }
 }
@@ -128,6 +181,21 @@ impl fmt::Display for PlanStep {
                         writeln!(f, "      probe tcp {host}:{port}")
                     }
                     ProbeKind::Resolve { name } => writeln!(f, "      probe resolve {name}"),
+                }
+            }
+            PlanStep::Stdin(step) => {
+                let sudo = if step.sudo { " [sudo]" } else { "" };
+                writeln!(f, "  - {}{}", step.description, sudo)?;
+                writeln!(f, "      $ {}", step.argv.join(" "))?;
+                writeln!(f, "      stdin {}", step.stdin_file.display())
+            }
+            PlanStep::Verify(step) => {
+                let sudo = if step.sudo { " [sudo]" } else { "" };
+                writeln!(f, "  - {}{}", step.description, sudo)?;
+                writeln!(f, "      $ {}", step.argv.join(" "))?;
+                match &step.expected_stdout {
+                    Some(expected) => writeln!(f, "      expect {expected}"),
+                    None => Ok(()),
                 }
             }
         }

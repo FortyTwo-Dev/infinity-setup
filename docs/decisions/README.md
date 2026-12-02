@@ -25,3 +25,4 @@ Decisions taken in this repository, newest last. Each record follows
 | [ADR-0018](./ADR-0018-command-module.md) | Constrained command module | Proposed |
 | [ADR-0019](./ADR-0019-git-module.md) | Git module | Proposed |
 | [ADR-0020](./ADR-0020-two-pass-preflight.md) | Two-pass preflight for multiple manifests | Proposed |
+| [ADR-0021](./ADR-0021-podman-module.md) | Podman storage and registry operations | Proposed |

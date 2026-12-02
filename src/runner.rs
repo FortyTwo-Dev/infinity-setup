@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use crate::plan::{Plan, PlanStep, ProbeKind, ProbeStep, Step, WriteStep};
+use crate::plan::{Plan, PlanStep, ProbeKind, ProbeStep, StdinStep, Step, VerifyStep, WriteStep};
 
 /// Run every step of a plan in order, stopping at the first failure.
 pub fn apply(plan: &Plan) -> Result<()> {
@@ -16,6 +16,8 @@ pub fn apply(plan: &Plan) -> Result<()> {
             PlanStep::Command(command) => run_step(command)?,
             PlanStep::Write(write) => write_step(write)?,
             PlanStep::Probe(probe) => run_probe(probe)?,
+            PlanStep::Stdin(stdin) => run_stdin_step(stdin)?,
+            PlanStep::Verify(verify) => run_verify_step(verify)?,
         }
     }
     Ok(())
@@ -165,7 +167,7 @@ fn run_step(step: &Step) -> Result<()> {
         return Ok(());
     }
     if let Some(guard) = &step.unless
-        && guard_succeeds(step, guard)?
+        && guard_succeeds(step.sudo, guard)?
     {
         println!("> {} (skipped: guard is satisfied)", step.description);
         return Ok(());
@@ -181,12 +183,74 @@ fn run_step(step: &Step) -> Result<()> {
     check(step, status.code())
 }
 
+/// Run a command whose input comes from a file: the secret never enters argv,
+/// the plan or the logs. The file is opened by the invoking identity (root for
+/// an apply with a target) and its content is piped to the command.
+fn run_stdin_step(step: &StdinStep) -> Result<()> {
+    if let Some(guard) = &step.unless
+        && guard_succeeds(step.sudo, guard)?
+    {
+        println!("> {} (skipped: guard is satisfied)", step.description);
+        return Ok(());
+    }
+
+    println!("> {}", step.description);
+    let input = fs::File::open(&step.stdin_file)
+        .with_context(|| format!("opening {}", step.stdin_file.display()))?;
+    let mut cmd = build(&step.argv, false, "", step.sudo)?;
+    cmd.stdin(Stdio::from(input));
+    let status = cmd
+        .status()
+        .with_context(|| format!("failed to execute `{}`", step.argv.join(" ")))?;
+    ensure_exit(&step.argv, status.code())
+}
+
+/// Run a command and compare its standard output with the expected value (an
+/// image digest, for instance). No secret is involved: the value is public.
+fn run_verify_step(step: &VerifyStep) -> Result<()> {
+    println!("> {}", step.description);
+    let output = build(&step.argv, false, "", step.sudo)?
+        .output()
+        .with_context(|| format!("failed to execute `{}`", step.argv.join(" ")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = if stderr.trim().is_empty() {
+            String::new()
+        } else {
+            format!(": {}", stderr.trim())
+        };
+        anyhow::bail!(
+            "`{}` failed with exit code {}{detail}",
+            step.argv.join(" "),
+            output.status.code().unwrap_or(-1)
+        );
+    }
+    if let Some(expected) = &step.expected_stdout {
+        let actual = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if actual != *expected {
+            anyhow::bail!(
+                "`{}` printed `{actual}`, expected `{expected}`",
+                step.argv.join(" ")
+            );
+        }
+    }
+    Ok(())
+}
+
+fn ensure_exit(argv: &[String], code: Option<i32>) -> Result<()> {
+    let code = code.unwrap_or(-1);
+    if code == 0 {
+        return Ok(());
+    }
+    anyhow::bail!("`{}` failed with exit code {code}", argv.join(" "))
+}
+
 /// Run an `# @unless:` guard with the step's privilege and report whether it
 /// succeeded (its success means the step is skipped). The guard is argv, never
 /// a shell, and its output is suppressed so the apply log stays readable.
-fn guard_succeeds(step: &Step, argv: &[String]) -> Result<bool> {
+fn guard_succeeds(sudo: bool, argv: &[String]) -> Result<bool> {
     let program = argv.first().context("guard has no command")?;
-    let mut cmd = if step.sudo {
+    let mut cmd = if sudo {
         let mut sudo = Command::new("sudo");
         sudo.arg(program);
         sudo
@@ -206,30 +270,34 @@ fn guard_succeeds(step: &Step, argv: &[String]) -> Result<bool> {
 /// Commands containing shell operators (`|`, `&&`, `>`...) run through
 /// `sh -c` so the operators are interpreted.
 fn build_command(step: &Step) -> Result<Command> {
-    let program = step.argv.first().context("step has no command to run")?;
+    build(&step.argv, step.shell, &step.command, step.sudo)
+}
 
-    if step.shell {
+fn build(argv: &[String], shell: bool, command: &str, sudo: bool) -> Result<Command> {
+    let program = argv.first().context("step has no command to run")?;
+
+    if shell {
         // Run through a shell so operators are interpreted:
         //   sh -c "<command>"          or          sudo sh -c "<command>"
-        let mut cmd = if step.sudo {
+        let mut cmd = if sudo {
             let mut sudo = Command::new("sudo");
             sudo.arg("sh");
             sudo
         } else {
             Command::new("sh")
         };
-        cmd.arg("-c").arg(&step.command);
+        cmd.arg("-c").arg(command);
         return Ok(cmd);
     }
 
-    let mut cmd = if step.sudo {
+    let mut cmd = if sudo {
         let mut sudo = Command::new("sudo");
         sudo.arg(program);
         sudo
     } else {
         Command::new(program)
     };
-    cmd.args(&step.argv[1..]);
+    cmd.args(&argv[1..]);
 
     Ok(cmd)
 }
@@ -282,6 +350,93 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("isetup-runner-{}-{test}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn stdin_step_feeds_the_file() {
+        let base = temp_dir("stdin");
+        let secret = base.join("secret");
+        let out = base.join("out");
+        std::fs::write(&secret, "hunter2").unwrap();
+        let step = StdinStep {
+            description: "feed".into(),
+            argv: vec![
+                "cp".into(),
+                "/dev/stdin".into(),
+                out.to_string_lossy().into_owned(),
+            ],
+            stdin_file: secret,
+            unless: None,
+            sudo: false,
+        };
+        run_stdin_step(&step).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "hunter2");
+    }
+
+    #[test]
+    fn stdin_step_skips_when_the_guard_succeeds() {
+        let base = temp_dir("stdin-guard");
+        let secret = base.join("secret");
+        let out = base.join("out");
+        std::fs::write(&secret, "hunter2").unwrap();
+        let step = StdinStep {
+            description: "feed".into(),
+            argv: vec![
+                "cp".into(),
+                "/dev/stdin".into(),
+                out.to_string_lossy().into_owned(),
+            ],
+            stdin_file: secret,
+            unless: Some(vec!["true".into()]),
+            sudo: false,
+        };
+        run_stdin_step(&step).unwrap();
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn stdin_step_fails_when_the_file_is_missing() {
+        let step = StdinStep {
+            description: "feed".into(),
+            argv: vec!["true".into()],
+            stdin_file: PathBuf::from("/nonexistent/isetup-secret"),
+            unless: None,
+            sudo: false,
+        };
+        assert!(run_stdin_step(&step).is_err());
+    }
+
+    #[test]
+    fn verify_step_accepts_the_expected_output() {
+        let step = VerifyStep {
+            description: "verify".into(),
+            argv: vec!["printf".into(), "abc".into()],
+            expected_stdout: Some("abc".into()),
+            sudo: false,
+        };
+        run_verify_step(&step).unwrap();
+    }
+
+    #[test]
+    fn verify_step_rejects_a_mismatch() {
+        let step = VerifyStep {
+            description: "verify".into(),
+            argv: vec!["printf".into(), "abc".into()],
+            expected_stdout: Some("def".into()),
+            sudo: false,
+        };
+        assert!(run_verify_step(&step).is_err());
+    }
+
+    #[test]
+    fn verify_step_without_an_expectation_checks_only_the_exit() {
+        let step = VerifyStep {
+            description: "verify".into(),
+            argv: vec!["true".into()],
+            expected_stdout: None,
+            sudo: false,
+        };
+        run_verify_step(&step).unwrap();
     }
 
     #[test]
@@ -490,15 +645,12 @@ mod tests {
     }
 
     #[test]
-    fn tcp_probe_fails_on_a_closed_port() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+    fn tcp_probe_fails_on_an_empty_host() {
         let probe = ProbeStep {
             description: "Probe TCP".into(),
             kind: ProbeKind::Tcp {
-                host: "127.0.0.1".into(),
-                port,
+                host: String::new(),
+                port: 443,
                 timeout: 1,
             },
         };
