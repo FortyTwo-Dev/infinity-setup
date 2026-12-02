@@ -42,8 +42,8 @@ Each section is optional; `example.isetup` documents every field and the ADRs in
   autoremove, EPEL/CRB/COPR/PPA repositories, with per-distribution overrides.
 - `[[users.*]]` — groups, system and login accounts, uid/gid, home, shell,
   subordinate ids, linger, removal.
-- `[[download]]`, `[[extract]]`, `[[git]]` — fetch a file, an archive or a
-  repository; git converges a checkout at a branch, tag or commit.
+- `[[download]]`, `[[extract]]`, `[[git]]` — fetch a file, an archive (tar, zip,
+  7z) or a repository; git converges a checkout at a branch, tag or commit.
 - `[[tls]]` — an internal root CA and leaf certificates (SAN, 0600 keys,
   renewal, distribution trust, optional OpenSSL config).
 - `[podman]` — networks, secrets, registry logins, builds and digest-pinned

@@ -127,6 +127,28 @@ mod tests {
     }
 
     #[test]
+    fn sevenz_entry_uses_7z() {
+        let module = ExtractModule;
+        let manifest = manifest_with(vec![entry("/tmp/a.7z", "/tmp/out", None)]);
+        let plan = module.plan("rocky", &manifest, &Config::default()).unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            cmd(&plan.steps[0]).argv,
+            vec![
+                "mkdir",
+                "-p",
+                "/tmp/out",
+                "&&",
+                "7z",
+                "x",
+                "-y",
+                "-o/tmp/out",
+                "/tmp/a.7z"
+            ]
+        );
+    }
+
+    #[test]
     fn explicit_format_overrides_extension() {
         let module = ExtractModule;
         let manifest = manifest_with(vec![entry("/tmp/a.bin", "/tmp/out", Some("zip"))]);

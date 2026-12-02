@@ -80,6 +80,12 @@ dest = "@{variable.tmp_dir}/rustup.sh"
 # [[extract]]
 # source = "@{download.rustup.dest}"
 # dest = "@{variable.tmp_dir}/rustup"
+#
+# A .7z source is detected (or `format = "7z"`); the 7z binary must be installed
+# (7zip from EPEL, p7zip-full on Debian/Ubuntu).
+# [[extract]]
+# source = "@{download.payload.dest}"
+# dest = "@{variable.tmp_dir}/payload"
 
 # Repositories cloned at `dest` and converged on re-apply. Without `ref` the
 # checked-out branch is fast-forwarded; with `ref` (branch, tag or commit) the
