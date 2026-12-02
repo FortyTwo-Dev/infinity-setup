@@ -39,6 +39,16 @@ resolved again, after the earlier manifest had a chance to create it. A target
 error other than "unknown user" — an invalid name, or a target in rootful mode —
 still fails validation.
 
+**2b. Runtime inputs are checked for `apply`.** After the plans are built, a
+best-effort pass verifies the inputs the modules will read: `file.source`, the
+podman build context/secret/password/CA, the restic password and backup paths,
+the curl config file, the TLS config and a leaf's CA certificate. A path is
+accepted when it exists now or is produced by one of the manifests (a download,
+extract, git clone, file write or TLS certificate). A missing input aborts
+before the first effect. The pass is not a full dependency graph: a path created
+by a `[[command]]` is invisible, and a path produced by a later manifest is
+accepted even if the apply order would fail. `check` and `plan` remain static.
+
 **3. `check` uses the same synthetic target.** `check a b` validates the
 templates of `b` even when its account is created by `a`; it remains a
 no-side-effect command.
@@ -51,13 +61,15 @@ than hiding the real uid behind a synthetic plan.
 
 ## Consequences
 
-- **Positive**: an invalid later template no longer leaves an earlier manifest
-  applied; the safety rule of the deploy holds; a target created by an earlier
-  manifest can be validated in the same invocation; `check` works on the pair.
+- **Positive**: an invalid later template or a missing runtime input no longer
+  leaves an earlier manifest applied; the safety rule of the deploy holds; a
+  target created by an earlier manifest can be validated in the same
+  invocation; `check` works on the pair.
 - **Negative**: planning runs twice for `apply` (cheap: no side effects, and the
   modules do not read the machine beyond the target lookup); the synthetic uid 0
   means a validation plan is not a faithful display; `plan a b` on a fresh
-  machine still needs `check` or a second invocation.
+  machine still needs `check` or a second invocation; the runtime pass is
+  best-effort and cannot see command-created files.
 - **Trade-offs**: a synthetic target is a deliberate approximation. It is only
   used to validate that templates render; the real target is always resolved
   before a write.

@@ -95,7 +95,8 @@ operator command, tested by the e2e.
 - `[[command]]` and `[[git]]` run as the invoking identity, not in a
   `target_user` session.
 - `plan a b` cannot resolve a target that `a` creates (validation uses a
-  synthetic target; use `check a b` or apply).
+  synthetic target; use `check a b` or apply). The apply runtime preflight is
+  best-effort: a file created by a `[[command]]` is invisible.
 - `restart-if-changed` is global to the apply and tracks file/quadlet writes,
   not command side effects.
 - podman login is an early step: the registry must be running from an earlier

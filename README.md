@@ -75,10 +75,12 @@ infinity-setup check bootstrap.isetup apps.isetup
 infinity-setup apply bootstrap.isetup apps.isetup
 ```
 
-Before the first effect, every plan and template is validated, so a broken
-later manifest cannot leave an earlier one half-applied. A later manifest may
-target an account an earlier one creates: validation uses a synthetic target,
-then apply resolves the real account.
+Before the first effect, every plan and template is validated, and `apply`
+also checks the runtime inputs it can see (file sources, build contexts,
+password/config files, CA certificates). A path produced by one of the
+manifests is accepted; a path created by a `[[command]]` is invisible. A later
+manifest may target an account an earlier one creates: validation uses a
+synthetic target, then apply resolves the real account.
 
 The uninstall order is explicit: `[systemd]` stop/disable, then a
 `[[quadlet]]` entry with `state = "absent"` (removed by the cleanup phase after
