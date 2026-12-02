@@ -24,6 +24,15 @@ ensure_cmd firewall-cmd firewalld
 sudo systemctl enable --now firewalld >/dev/null 2>&1 || sudo systemctl start firewalld >/dev/null 2>&1 || true
 sudo firewall-cmd --state >/dev/null
 
+cleanup_zone() {
+  sudo firewall-cmd --permanent --zone=internal --remove-port=9091/tcp >/dev/null 2>&1 || true
+  sudo firewall-cmd --permanent --zone=public --remove-forward-port=port=8443:proto=tcp:toport=9443 >/dev/null 2>&1 || true
+  sudo firewall-cmd --permanent --zone=internal --remove-masquerade >/dev/null 2>&1 || true
+  sudo firewall-cmd --reload >/dev/null 2>&1 || true
+}
+cleanup_zone
+trap cleanup_zone EXIT
+
 cat > "$WORK/firewalld-test.isetup" <<'EOF'
 [firewalld]
 reload = true
@@ -45,6 +54,19 @@ to_port = 8443
 port = 80
 proto = "tcp"
 to_port = 8080
+
+[[firewalld.add-port-zone]]
+zone = "internal"
+value = "9091/tcp"
+
+[[firewalld.forward-zone]]
+zone = "public"
+port = 8443
+proto = "tcp"
+to_port = 9443
+
+[[firewalld.masquerade]]
+zone = "internal"
 EOF
 
 cd "$HOME"
@@ -67,6 +89,15 @@ echo "$OUT" | grep -q 'port=80:proto=tcp:toport=8080' || { echo "missing 80/tcp 
 
 # The permanent config carries them too (survives a reload/restart).
 sudo firewall-cmd --permanent --list-forward-ports | grep -q 'port=443:proto=tcp:toport=8443'
+
+# Zone-scoped rules target their zone, not the default one.
+sudo firewall-cmd --zone=internal --list-ports | grep -q '9091/tcp' ||
+  { echo "missing 9091/tcp in the internal zone" >&2; exit 1; }
+sudo firewall-cmd --permanent --zone=internal --list-ports | grep -q '9091/tcp'
+sudo firewall-cmd --zone=public --list-forward-ports | grep -q 'port=8443:proto=tcp:toport=9443' ||
+  { echo "missing the forward in the public zone" >&2; exit 1; }
+[ "$(sudo firewall-cmd --zone=internal --query-masquerade)" = "yes" ] ||
+  { echo "masquerade is not enabled in the internal zone" >&2; exit 1; }
 
 # A list verb renders one command per entry: 9090/tcp is open at runtime.
 PORTS="$(sudo firewall-cmd --list-ports)"
