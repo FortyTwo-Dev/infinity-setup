@@ -99,4 +99,4 @@ No dependency is added and the manifest format does not change.
 - **Running every command through `sh -c`**: reintroduces shell interpretation
   of values, needs the whitelist everywhere, and makes `check` weaker.
 - **Carrying an explicit argv in the manifest for every verb**: that is the
-  constrained command module (ADR-0017); template commands stay shell-like.
+  constrained command module (ADR-0018); template commands stay shell-like.

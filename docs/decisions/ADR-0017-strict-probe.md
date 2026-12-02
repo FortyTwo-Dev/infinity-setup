@@ -56,10 +56,11 @@ invoking identity. The target is resolved only when a `systemd` or `container`
 probe needs its session, so a `tcp`/`http`/`dns` probe does not require the
 account to exist yet.
 
-**4. Placement.** The probe module sits after `firewalld` and before `cleanup`:
-it verifies the running state, and an uninstall manifest that removes units
-would fail a probe if it carried one. A manifest that removes services therefore
-does not declare probes.
+**4. Placement.** The probe module sits after the deployment modules
+(`firewalld`, then `command`) and before `cleanup`: it verifies the running
+state, and an uninstall manifest that removes units would fail a probe if it
+carried one. A manifest that removes services therefore does not declare
+probes.
 
 **5. TLS.** For now, TLS verification is an `http` probe on an `https://` URL:
 `curl` validates the chain and the expiry (an expired certificate fails). A
