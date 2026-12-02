@@ -51,7 +51,8 @@ Each section is optional; `example.isetup` documents every field and the ADRs in
   managed block, mode/owner (recursive when asked).
 - `[[quadlet]]`, `[systemd]` — container units (with network, secrets,
   healthcheck, environment, exec, auto_update, working_dir) and the systemd
-  verbs (reload/enable/start/restart/stop/disable/status/is-active/is-enabled).
+  verbs (reload/enable/start/restart/restart-if-changed/stop/disable/status/
+  is-active/is-enabled).
 - `[firewalld]` — permanent ports, services, forward ports, rich rules,
   masquerade and queries, including explicit zone-scoped rules.
 - `[[command]]` — a one-off command with an explicit argv (no shell string),

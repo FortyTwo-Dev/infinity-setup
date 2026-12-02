@@ -14,14 +14,22 @@ use crate::plan::{
 
 /// Run every step of a plan in order, stopping at the first failure.
 pub fn apply(plan: &Plan) -> Result<()> {
+    let mut changed = false;
     for step in &plan.steps {
         match step {
             PlanStep::Command(command) => run_step(command)?,
-            PlanStep::Write(write) => write_step(write)?,
+            PlanStep::Write(write) => changed |= write_step(write)?,
             PlanStep::Probe(probe) => run_probe(probe)?,
             PlanStep::Stdin(stdin) => run_stdin_step(stdin)?,
             PlanStep::Verify(verify) => run_verify_step(verify)?,
             PlanStep::Retry(retry) => run_retry_step(retry)?,
+            PlanStep::IfChanged(step) => {
+                if changed {
+                    run_step(step)?;
+                } else {
+                    println!("> {} (skipped: nothing changed)", step.description);
+                }
+            }
         }
     }
     Ok(())
@@ -29,7 +37,7 @@ pub fn apply(plan: &Plan) -> Result<()> {
 
 /// Write a file step: create the parent directories, write the content when it
 /// changed, then apply mode and owner when present.
-fn write_step(step: &WriteStep) -> Result<()> {
+fn write_step(step: &WriteStep) -> Result<bool> {
     let dest = Path::new(&step.dest);
     if let Some(parent) = dest.parent()
         && !parent.as_os_str().is_empty()
@@ -79,7 +87,7 @@ fn write_step(step: &WriteStep) -> Result<()> {
             &["chown", "--", owner, &step.dest],
         )?;
     }
-    Ok(())
+    Ok(!unchanged)
 }
 
 /// Merge a managed block into an existing file (ADR-0016): replace the lines
@@ -652,7 +660,7 @@ mod tests {
             owner: None,
             sudo: false,
         };
-        write_step(&first).unwrap();
+        assert!(write_step(&first).unwrap());
         std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o444)).unwrap();
 
         // The file is read-only: an unchanged write must not try to write it.
@@ -661,7 +669,7 @@ mod tests {
             block: None,
             ..first.clone()
         };
-        write_step(&same).unwrap();
+        assert!(!write_step(&same).unwrap());
 
         let different = WriteStep {
             content: "bye".into(),
@@ -669,6 +677,34 @@ mod tests {
             ..first
         };
         assert!(write_step(&different).is_err());
+    }
+
+    #[test]
+    fn if_changed_runs_only_after_a_write_changed() {
+        let base = temp_dir("if-changed");
+        let dest = base.join("file.txt");
+        let marker = base.join("marker");
+        let write = WriteStep {
+            description: "write".into(),
+            dest: dest.to_string_lossy().into_owned(),
+            content: "hello".into(),
+            block: None,
+            mode: None,
+            owner: None,
+            sudo: false,
+        };
+        let conditional =
+            PlanStep::IfChanged(step(&format!("touch {}", marker.display()), None, None));
+        let plan = Plan {
+            steps: vec![PlanStep::Write(write.clone()), conditional.clone()],
+        };
+
+        apply(&plan).unwrap();
+        assert!(marker.exists());
+
+        std::fs::remove_file(&marker).unwrap();
+        apply(&plan).unwrap();
+        assert!(!marker.exists());
     }
 
     #[test]

@@ -124,6 +124,8 @@ pub enum PlanStep {
     Stdin(StdinStep),
     Verify(VerifyStep),
     Retry(RetryStep),
+    /// Run the step only when an earlier write in this apply changed a file.
+    IfChanged(Step),
 }
 
 /// Test accessors: the runner dispatches on the variant, the tests read one.
@@ -132,7 +134,7 @@ impl PlanStep {
     /// The inner command step, when this is one.
     pub fn as_command(&self) -> Option<&Step> {
         match self {
-            PlanStep::Command(step) => Some(step),
+            PlanStep::Command(step) | PlanStep::IfChanged(step) => Some(step),
             PlanStep::Retry(retry) => Some(&retry.step),
             PlanStep::Write(_) | PlanStep::Probe(_) | PlanStep::Stdin(_) | PlanStep::Verify(_) => {
                 None
@@ -148,7 +150,8 @@ impl PlanStep {
             | PlanStep::Probe(_)
             | PlanStep::Stdin(_)
             | PlanStep::Verify(_)
-            | PlanStep::Retry(_) => None,
+            | PlanStep::Retry(_)
+            | PlanStep::IfChanged(_) => None,
         }
     }
 
@@ -160,7 +163,8 @@ impl PlanStep {
             | PlanStep::Write(_)
             | PlanStep::Stdin(_)
             | PlanStep::Verify(_)
-            | PlanStep::Retry(_) => None,
+            | PlanStep::Retry(_)
+            | PlanStep::IfChanged(_) => None,
         }
     }
 
@@ -172,7 +176,8 @@ impl PlanStep {
             | PlanStep::Write(_)
             | PlanStep::Probe(_)
             | PlanStep::Verify(_)
-            | PlanStep::Retry(_) => None,
+            | PlanStep::Retry(_)
+            | PlanStep::IfChanged(_) => None,
         }
     }
 
@@ -184,7 +189,8 @@ impl PlanStep {
             | PlanStep::Write(_)
             | PlanStep::Probe(_)
             | PlanStep::Stdin(_)
-            | PlanStep::Retry(_) => None,
+            | PlanStep::Retry(_)
+            | PlanStep::IfChanged(_) => None,
         }
     }
 
@@ -196,7 +202,21 @@ impl PlanStep {
             | PlanStep::Write(_)
             | PlanStep::Probe(_)
             | PlanStep::Stdin(_)
-            | PlanStep::Verify(_) => None,
+            | PlanStep::Verify(_)
+            | PlanStep::IfChanged(_) => None,
+        }
+    }
+
+    /// The inner step of an `IfChanged`, when this is one.
+    pub fn as_if_changed(&self) -> Option<&Step> {
+        match self {
+            PlanStep::IfChanged(step) => Some(step),
+            PlanStep::Command(_)
+            | PlanStep::Write(_)
+            | PlanStep::Probe(_)
+            | PlanStep::Stdin(_)
+            | PlanStep::Verify(_)
+            | PlanStep::Retry(_) => None,
         }
     }
 }
@@ -260,6 +280,10 @@ impl fmt::Display for PlanStep {
                     writeln!(f, "      retries {} delay {}s", retry.retries, retry.delay)?;
                 }
                 Ok(())
+            }
+            PlanStep::IfChanged(step) => {
+                write!(f, "{step}")?;
+                writeln!(f, "      only if a previous write changed")
             }
         }
     }

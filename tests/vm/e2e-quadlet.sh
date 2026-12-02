@@ -77,6 +77,11 @@ working_dir = "/tmp"
 cmd = "test -f /tmp/healthy"
 interval = "10s"
 retries = 3
+
+[systemd]
+reload = true
+start = ["testapp.socket"]
+restart-if-changed = ["testapp.socket"]
 EOF
 
 cd "$HOME"
@@ -84,8 +89,20 @@ echo "--- check ---"
 "$BIN" check "$WORK/quadlet-test.isetup"
 echo "--- plan ---"
 "$BIN" plan "$WORK/quadlet-test.isetup"
+# Start from no unit so the first apply really writes (and restarts).
+systemctl --user stop testapp.socket testapp.service >/dev/null 2>&1 || true
+rm -f "$HOME/.config/systemd/user/testapp.socket" \
+  "$HOME/.config/containers/systemd/testapp.container"
+
 echo "--- apply ---"
-"$BIN" apply "$WORK/quadlet-test.isetup"
+"$BIN" apply "$WORK/quadlet-test.isetup" | tee "$WORK/apply1.log"
+grep -q '^> Restart user units only when a file changed$' "$WORK/apply1.log" ||
+  { echo "restart-if-changed did not run after a write" >&2; exit 1; }
+
+echo "--- apply again: restart-if-changed is skipped ---"
+"$BIN" apply "$WORK/quadlet-test.isetup" | tee "$WORK/apply2.log"
+grep -q 'Restart user units only when a file changed (skipped: nothing changed)' "$WORK/apply2.log" ||
+  { echo "restart-if-changed ran without a file change" >&2; exit 1; }
 
 # The rendered unit files.
 SOCK="$HOME/.config/systemd/user/testapp.socket"
