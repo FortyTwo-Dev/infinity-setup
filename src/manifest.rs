@@ -94,6 +94,17 @@ pub enum QuadletState {
     Absent,
 }
 
+/// One `[[command]]` entry (ADR-0018): an explicit argv run by the command
+/// module, with the ADR-0014 guards and an optional `sudo`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandEntry {
+    pub description: String,
+    pub argv: Vec<String>,
+    pub sudo: bool,
+    pub creates: Option<String>,
+    pub unless: Option<Vec<String>>,
+}
+
 /// One `[[probe]]` verification (ADR-0017). String fields are resolved at parse
 /// time; an entry that fails at apply stops the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,6 +411,9 @@ pub struct Manifest {
     pub quadlets: Vec<QuadletEntry>,
     /// Probe entries from `[[probe]]` tables (ADR-0017), resolved at parse time.
     pub probes: Vec<ProbeEntry>,
+    /// Command entries from `[[command]]` tables (ADR-0018), resolved at parse
+    /// time.
+    pub commands: Vec<CommandEntry>,
     /// The `[systemd]` section: a generic verb map keyed by verb name
     /// (ADR-0009). Values are stored with `@{...}` references resolved at
     /// parse time; the verb names are validated against the module contract
@@ -446,6 +460,8 @@ struct RawManifest {
     quadlet: Vec<RawQuadlet>,
     #[serde(default)]
     probe: Vec<RawProbe>,
+    #[serde(default)]
+    command: Vec<RawCommand>,
     #[serde(default)]
     systemd: BTreeMap<String, RawVerbValue>,
     #[serde(default)]
@@ -535,6 +551,18 @@ fn default_probe_timeout() -> u64 {
     5
 }
 
+/// One `[[command]]` entry (ADR-0018): an explicit argv, never a shell string.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCommand {
+    description: String,
+    argv: Vec<String>,
+    #[serde(default)]
+    sudo: bool,
+    creates: Option<String>,
+    unless: Option<Vec<String>>,
+}
+
 /// One raw value of a generic verb section (ADR-0009, ADR-0010): a boolean is
 /// a flag verb, an array of strings a list verb, an array of tables an item
 /// verb (`[[firewalld.forward]]` -> `forward`). Any other TOML type (integer,
@@ -601,6 +629,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         files: Vec::new(),
         quadlets: Vec::new(),
         probes: Vec::new(),
+        commands: Vec::new(),
         systemd: BTreeMap::new(),
         firewalld: BTreeMap::new(),
         users: BTreeMap::new(),
@@ -713,6 +742,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
     let firewalld = resolve_verb_map(&stencil, &raw.firewalld)?;
     let users = resolve_verb_map(&stencil, &raw.users)?;
     let probes = parse_probes(&stencil, &raw.probe)?;
+    let commands = parse_commands(&stencil, &raw.command)?;
 
     Ok(Manifest {
         target_user,
@@ -725,6 +755,7 @@ pub fn parse(content: &str) -> Result<Manifest> {
         files,
         quadlets,
         probes,
+        commands,
         systemd,
         firewalld,
         users,
@@ -809,6 +840,64 @@ fn parse_probes(stencil: &Manifest, raw: &[RawProbe]) -> Result<Vec<ProbeEntry>>
                 }
             };
             Ok(entry)
+        })
+        .collect()
+}
+
+/// Resolve and validate one `[[command]]` entry (ADR-0018).
+fn parse_commands(stencil: &Manifest, raw: &[RawCommand]) -> Result<Vec<CommandEntry>> {
+    raw.iter()
+        .map(|command| {
+            let description = stencil.resolve(&command.description)?;
+            if description.trim().is_empty() {
+                bail!("command entry: `description` must not be empty");
+            }
+            if command.argv.is_empty() {
+                bail!("command `{description}`: `argv` must not be empty");
+            }
+            let argv = command
+                .argv
+                .iter()
+                .map(|arg| stencil.resolve(arg))
+                .collect::<Result<Vec<_>>>()?;
+            if argv[0].is_empty() {
+                bail!("command `{description}`: `argv[0]` must not be empty");
+            }
+            let creates = command
+                .creates
+                .as_ref()
+                .map(|path| stencil.resolve(path))
+                .transpose()?;
+            if let Some(path) = &creates
+                && path.is_empty()
+            {
+                bail!("command `{description}`: `creates` must not be empty");
+            }
+            let unless = command
+                .unless
+                .as_ref()
+                .map(|guard| {
+                    guard
+                        .iter()
+                        .map(|arg| stencil.resolve(arg))
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
+            if let Some(guard) = &unless {
+                if guard.is_empty() {
+                    bail!("command `{description}`: `unless` must not be empty");
+                }
+                if guard[0].is_empty() {
+                    bail!("command `{description}`: `unless[0]` must not be empty");
+                }
+            }
+            Ok(CommandEntry {
+                description,
+                argv,
+                sudo: command.sudo,
+                creates,
+                unless,
+            })
         })
         .collect()
 }
@@ -2250,6 +2339,88 @@ name = "app"
                 "content: {content}"
             );
         }
+    }
+
+    #[test]
+    fn parses_command_entries() {
+        let manifest = crate::manifest::parse(
+            r#"
+[[command]]
+description = "Reload nginx"
+argv = ["systemctl", "reload", "nginx"]
+sudo = true
+
+[[command]]
+description = "Initialize the database"
+argv = ["/opt/app/bin/migrate"]
+creates = "/var/lib/app/.migrated"
+unless = ["test", "-f", "/var/lib/app/.provisioned"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.commands.len(), 2);
+        assert_eq!(
+            manifest.commands[0],
+            CommandEntry {
+                description: "Reload nginx".to_string(),
+                argv: vec!["systemctl".into(), "reload".into(), "nginx".into()],
+                sudo: true,
+                creates: None,
+                unless: None,
+            }
+        );
+        assert!(!manifest.commands[1].sudo);
+        assert_eq!(
+            manifest.commands[1].creates.as_deref(),
+            Some("/var/lib/app/.migrated")
+        );
+        assert_eq!(
+            manifest.commands[1].unless.as_deref().unwrap(),
+            ["test", "-f", "/var/lib/app/.provisioned"]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_command_entries() {
+        for content in [
+            "[[command]]\ndescription = \"No argv\"\nargv = []\n",
+            "[[command]]\ndescription = \"\"\nargv = [\"true\"]\n",
+            "[[command]]\ndescription = \"Empty program\"\nargv = [\"\"]\n",
+            "[[command]]\ndescription = \"Empty guard\"\nargv = [\"true\"]\nunless = []\n",
+            "[[command]]\ndescription = \"Empty guard program\"\nargv = [\"true\"]\nunless = [\"\"]\n",
+            "[[command]]\ndescription = \"Empty creates\"\nargv = [\"true\"]\ncreates = \"\"\n",
+            "[[command]]\ndescription = \"Unknown field\"\nargv = [\"true\"]\nbogus = 1\n",
+        ] {
+            assert!(
+                crate::manifest::parse(content).is_err(),
+                "content: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_variables_in_commands() {
+        let manifest = crate::manifest::parse(
+            r#"
+[variable]
+apps_dir = "/opt/apps"
+
+[[command]]
+description = "Initialize @{variable.apps_dir}"
+argv = ["@{variable.apps_dir}/bin/init", "--once"]
+creates = "@{variable.apps_dir}/.initialized"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.commands[0].argv,
+            vec!["/opt/apps/bin/init", "--once"]
+        );
+        assert_eq!(manifest.commands[0].description, "Initialize /opt/apps");
+        assert_eq!(
+            manifest.commands[0].creates.as_deref(),
+            Some("/opt/apps/.initialized")
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::modules::Module;
 use crate::modules::cleanup::CleanupModule;
+use crate::modules::command::CommandModule;
 use crate::modules::download::DownloadModule;
 use crate::modules::extract::ExtractModule;
 use crate::modules::file::FileModule;
@@ -21,7 +22,37 @@ pub fn all_modules() -> Vec<Box<dyn Module>> {
         Box::new(QuadletModule),
         Box::new(SystemdModule),
         Box::new(FirewalldModule),
+        Box::new(CommandModule),
         Box::new(ProbeModule),
         Box::new(CleanupModule),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modules_run_in_execution_order() {
+        let names = all_modules()
+            .iter()
+            .map(|module| module.name().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "packages",
+                "users",
+                "download",
+                "extract",
+                "file",
+                "quadlet",
+                "systemd",
+                "firewalld",
+                "command",
+                "probe",
+                "cleanup",
+            ]
+        );
+    }
 }
